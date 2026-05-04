@@ -93,8 +93,6 @@ export async function getGotoUserInfo(tokens: GotoTokens): Promise<GotoUserInfo>
 /**
  * Pulls calls between [since, until]. Tries multiple endpoint shapes since
  * GoTo's docs and live API don't always agree.
- *
- * Returns the calls and the URL that worked (logged via data_sync_log).
  */
 export async function pullGotoCalls(
   tokens: GotoTokens,
@@ -103,42 +101,45 @@ export async function pullGotoCalls(
   user: GotoUserInfo,
 ): Promise<{ calls: RawGotoCall[]; endpointUsed: string; attempts: AttemptLog[] }> {
   const attempts: AttemptLog[] = [];
-  const accountKey = user.accountKey ?? user.organizationKey ?? tokens.account_key;
-  const userId = user.id;
+  const accountKey = (user.accountKey ?? user.organizationKey ?? tokens.account_key)?.trim();
+  const userId = user.id?.trim();
+  const startIso = since.toISOString();
+  const endIso = until.toISOString();
+  const sIso = enc(since);
+  const eIso = enc(until);
 
-  // Plausible endpoint shapes, ordered most-likely-first.
+  // The scope on issued tokens is "cr.v1.read", which historically maps to
+  // /call-reports/v1 paths but newer accounts may use /cr/v1. Try both.
   const candidates: EndpointCandidate[] = [];
+
   if (userId) {
-    candidates.push({
-      method: "GET",
-      url: `${API}/call-reports/v1/reports/calls/users/${userId}?startTime=${enc(since)}&endTime=${enc(until)}`,
-    });
+    // /call-history/v1 — the most commonly-live endpoint, parameters vary.
+    candidates.push({ method: "GET", url: `${API}/call-history/v1/users/${userId}/calls?from=${sIso}&to=${eIso}` });
+    candidates.push({ method: "GET", url: `${API}/call-history/v1/users/${userId}/calls?startTime=${sIso}&endTime=${eIso}` });
+    candidates.push({ method: "GET", url: `${API}/call-history/v1/calls?userKey=${encodeURIComponent(userId)}&from=${sIso}&to=${eIso}` });
+    candidates.push({ method: "GET", url: `${API}/call-history/v1/calls?userId=${encodeURIComponent(userId)}&startTime=${sIso}&endTime=${eIso}` });
+    // /cr/v1 — short form matching the scope name.
+    candidates.push({ method: "GET", url: `${API}/cr/v1/users/${userId}/calls?from=${sIso}&to=${eIso}` });
+    candidates.push({ method: "GET", url: `${API}/cr/v1/calls?userId=${encodeURIComponent(userId)}&from=${sIso}&to=${eIso}` });
   }
+
   if (accountKey) {
-    candidates.push({
-      method: "GET",
-      url: `${API}/call-reports/v1/reports/calls?accountKey=${encodeURIComponent(accountKey)}&startTime=${enc(since)}&endTime=${enc(until)}`,
-    });
+    candidates.push({ method: "GET", url: `${API}/call-history/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${sIso}&to=${eIso}` });
+    candidates.push({ method: "GET", url: `${API}/cr/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${sIso}&to=${eIso}` });
+  }
+
+  // Last resort: no path-binding, just date range.
+  candidates.push({ method: "GET", url: `${API}/call-history/v1/calls?from=${sIso}&to=${eIso}` });
+  candidates.push({ method: "GET", url: `${API}/cr/v1/calls?from=${sIso}&to=${eIso}` });
+
+  // Async report POST — only works with write scope, almost certainly 403 on read-only token.
+  if (accountKey) {
     candidates.push({
       method: "POST",
       url: `${API}/call-reports/v1/reports`,
-      body: JSON.stringify({
-        organizationId: accountKey,
-        startTime: since.toISOString(),
-        endTime: until.toISOString(),
-      }),
+      body: JSON.stringify({ organizationId: accountKey, startTime: startIso, endTime: endIso }),
     });
   }
-  if (userId) {
-    candidates.push({
-      method: "GET",
-      url: `${API}/call-history/v1/calls?userId=${encodeURIComponent(userId)}&from=${enc(since)}&to=${enc(until)}`,
-    });
-  }
-  candidates.push({
-    method: "GET",
-    url: `${API}/call-history/v1/calls?from=${enc(since)}&to=${enc(until)}`,
-  });
 
   for (const c of candidates) {
     const res = await fetch(c.url, {
@@ -151,24 +152,30 @@ export async function pullGotoCalls(
       ...(c.body ? { body: c.body } : {}),
     });
     const text = await res.text();
-    attempts.push({ method: c.method, url: c.url, status: res.status, snippet: text.slice(0, 200) });
+    attempts.push({ method: c.method, url: c.url, status: res.status, snippet: text.slice(0, 400) });
 
     if (res.ok) {
       const data = safeJson(text);
       const items = (data?.items ?? data?.results ?? data?.data ?? data?.calls ?? []) as RawGotoCall[];
-      // If the body is an async-job response (no items, has reportId), surface it as-is.
       if (Array.isArray(items)) {
         return { calls: items, endpointUsed: `${c.method} ${c.url}`, attempts };
       }
     }
-    // 404/400 → try next; 401 → bail.
     if (res.status === 401) break;
   }
 
+  // On full failure, surface the 400-class bodies — those usually describe
+  // exactly what params GoTo expected. Prefer 400/422 over 404/403.
+  const interesting = attempts
+    .filter((a) => a.status === 400 || a.status === 422)
+    .slice(0, 2);
   const summary = attempts
     .map((a) => `${a.method} ${a.url.replace(API, "")} → ${a.status}`)
     .join(" | ");
-  throw new Error(`GoTo call-reports fetch failed across all candidates. Tried: ${summary}`);
+  const detail = interesting.length
+    ? ` Diagnostics from 400-class: ${interesting.map((a) => a.snippet).join(" || ")}`
+    : "";
+  throw new Error(`GoTo call-reports fetch failed across all candidates. Tried: ${summary}.${detail}`);
 }
 
 interface EndpointCandidate {
@@ -191,7 +198,7 @@ function enc(d: Date): string {
 function pickString(obj: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const k of keys) {
     const v = obj[k];
-    if (typeof v === "string" && v) return v;
+    if (typeof v === "string" && v.trim()) return v.trim();
   }
   return undefined;
 }
