@@ -137,8 +137,69 @@ export async function getGotoUserInfo(tokens: GotoTokens): Promise<GotoUserInfo>
 }
 
 /**
- * Pulls calls between [since, until]. Tries multiple endpoint shapes since
- * GoTo's docs and live API don't always agree.
+ * List all userKeys in an account. The /call-history endpoint silently
+ * filters to the authenticated user; we work around that by iterating
+ * every user in the org and merging their per-user histories.
+ */
+export async function listGotoUserKeys(tokens: GotoTokens, accountKey: string): Promise<string[]> {
+  const url = `${API}/users/v1/users?accountKey=${encodeURIComponent(accountKey)}&pageSize=500`;
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${tokens.access_token}`,
+      Accept: "application/json",
+    },
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`GoTo /users/v1/users failed (${res.status}): ${text.slice(0, 300)}`);
+  }
+  const data = (await res.json()) as { items?: Array<{ userKey?: string }> };
+  return (data.items ?? []).map((u) => u.userKey).filter((k): k is string => !!k);
+}
+
+/**
+ * Pull a single user's call history with pagination. Returns all legs.
+ */
+async function pullCallsForUser(
+  tokens: GotoTokens,
+  accountKey: string,
+  userKey: string,
+  since: Date,
+  until: Date,
+): Promise<RawGotoCall[]> {
+  const all: RawGotoCall[] = [];
+  let pageMarker: string | null = null;
+  const MAX_PAGES = 100;
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const url = new URL(`${API}/call-history/v1/calls`);
+    url.searchParams.set("accountKey", accountKey);
+    url.searchParams.set("userKey", userKey);
+    url.searchParams.set("from", since.toISOString());
+    url.searchParams.set("to", until.toISOString());
+    url.searchParams.set("pageSize", "100");
+    if (pageMarker) url.searchParams.set("pageMarker", pageMarker);
+
+    const res = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${tokens.access_token}`,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) break;
+    const data = (await res.json()) as { items?: RawGotoCall[]; nextPageMarker?: string };
+    const items = data.items ?? [];
+    all.push(...items);
+    pageMarker = data.nextPageMarker ?? null;
+    if (!pageMarker) break;
+  }
+  return all;
+}
+
+/**
+ * Pulls calls between [since, until] across ALL users in the account.
+ * Deduped by originatorId — for queue calls that ring multiple users,
+ * we keep the leg that actually answered (has answerTime).
  */
 export async function pullGotoCalls(
   tokens: GotoTokens,
@@ -146,101 +207,71 @@ export async function pullGotoCalls(
   until: Date,
   user: GotoUserInfo,
 ): Promise<{ calls: RawGotoCall[]; endpointUsed: string; attempts: AttemptLog[] }> {
-  const attempts: AttemptLog[] = [];
   const accountKey = (user.accountKey ?? user.organizationKey ?? tokens.account_key)?.trim();
-  const userId = user.id?.trim();
-  const startIso = since.toISOString();
-  const endIso = until.toISOString();
-  const sIso = enc(since);
-  const eIso = enc(until);
-
-  // The scope on issued tokens is "cr.v1.read", which historically maps to
-  // /call-reports/v1 paths but newer accounts may use /cr/v1. Try both.
-  const candidates: EndpointCandidate[] = [];
-
-  // Most likely: /call-history/v1/calls expects accountKey + from/to as
-  // query params (the API explicitly told us "accountKey is mandatory").
-  if (accountKey) {
-    candidates.push({
-      method: "GET",
-      url: `${API}/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${sIso}&to=${eIso}`,
-    });
-    candidates.push({
-      method: "GET",
-      url: `${API}/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&startTime=${sIso}&endTime=${eIso}`,
-    });
+  if (!accountKey) {
+    throw new Error("Cannot pull GoTo calls: no accountKey from /users/v1/me discovery");
   }
 
-  if (userId) {
-    // /call-history/v1 — the most commonly-live endpoint, parameters vary.
-    candidates.push({ method: "GET", url: `${API}/call-history/v1/users/${userId}/calls?from=${sIso}&to=${eIso}` });
-    candidates.push({ method: "GET", url: `${API}/call-history/v1/users/${userId}/calls?startTime=${sIso}&endTime=${eIso}` });
-    candidates.push({ method: "GET", url: `${API}/call-history/v1/calls?userKey=${encodeURIComponent(userId)}&from=${sIso}&to=${eIso}` });
-    candidates.push({ method: "GET", url: `${API}/call-history/v1/calls?userId=${encodeURIComponent(userId)}&startTime=${sIso}&endTime=${eIso}` });
-    // /cr/v1 — short form matching the scope name.
-    candidates.push({ method: "GET", url: `${API}/cr/v1/users/${userId}/calls?from=${sIso}&to=${eIso}` });
-    candidates.push({ method: "GET", url: `${API}/cr/v1/calls?userId=${encodeURIComponent(userId)}&from=${sIso}&to=${eIso}` });
+  const userKeys = await listGotoUserKeys(tokens, accountKey);
+  if (userKeys.length === 0) {
+    throw new Error("No users found on GoTo account");
   }
 
-  if (accountKey) {
-    candidates.push({ method: "GET", url: `${API}/call-history/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${sIso}&to=${eIso}` });
-    candidates.push({ method: "GET", url: `${API}/cr/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${sIso}&to=${eIso}` });
-  }
-
-  // Last resort: no path-binding, just date range.
-  candidates.push({ method: "GET", url: `${API}/call-history/v1/calls?from=${sIso}&to=${eIso}` });
-  candidates.push({ method: "GET", url: `${API}/cr/v1/calls?from=${sIso}&to=${eIso}` });
-
-  // Async report POST — only works with write scope, almost certainly 403 on read-only token.
-  if (accountKey) {
-    candidates.push({
-      method: "POST",
-      url: `${API}/call-reports/v1/reports`,
-      body: JSON.stringify({ organizationId: accountKey, startTime: startIso, endTime: endIso }),
-    });
-  }
-
-  for (const c of candidates) {
-    const res = await fetch(c.url, {
-      method: c.method,
-      headers: {
-        Authorization: `Bearer ${tokens.access_token}`,
-        Accept: "application/json",
-        ...(c.body ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(c.body ? { body: c.body } : {}),
-    });
-    const text = await res.text();
-    attempts.push({ method: c.method, url: c.url, status: res.status, snippet: text.slice(0, 400) });
-
-    if (res.ok) {
-      const data = safeJson(text);
-      const items = (data?.items ?? data?.results ?? data?.data ?? data?.calls ?? []) as RawGotoCall[];
-      if (Array.isArray(items)) {
-        return { calls: items, endpointUsed: `${c.method} ${c.url}`, attempts };
-      }
+  // Pull each user's call legs in parallel (5 at a time so we don't hammer rate limits).
+  const allLegs: RawGotoCall[] = [];
+  const userErrors: Array<{ userKey: string; error: string }> = [];
+  const CONCURRENCY = 5;
+  for (let i = 0; i < userKeys.length; i += CONCURRENCY) {
+    const batch = userKeys.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (uk) => {
+        try {
+          return { userKey: uk, calls: await pullCallsForUser(tokens, accountKey, uk, since, until) };
+        } catch (err) {
+          return { userKey: uk, error: err instanceof Error ? err.message : String(err) };
+        }
+      }),
+    );
+    for (const r of results) {
+      if ("calls" in r) allLegs.push(...r.calls);
+      else if (r.error) userErrors.push({ userKey: r.userKey, error: r.error });
     }
-    if (res.status === 401) break;
   }
 
-  // On full failure, surface the 400-class bodies — those usually describe
-  // exactly what params GoTo expected. Prefer 400/422 over 404/403.
-  const interesting = attempts
-    .filter((a) => a.status === 400 || a.status === 422)
-    .slice(0, 2);
-  const summary = attempts
-    .map((a) => `${a.method} ${a.url.replace(API, "")} → ${a.status}`)
-    .join(" | ");
-  const detail = interesting.length
-    ? ` Diagnostics from 400-class: ${interesting.map((a) => a.snippet).join(" || ")}`
-    : "";
-  throw new Error(`GoTo call-reports fetch failed across all candidates. Tried: ${summary}.${detail}`);
-}
+  // Dedupe by originatorId. For queue calls that rang multiple users, keep
+  // the leg that has answerTime set (the one that actually answered).
+  const byOriginator = new Map<string, RawGotoCall>();
+  for (const leg of allLegs) {
+    const oid = leg.originatorId ?? leg.legId;
+    if (!oid) continue;
+    const existing = byOriginator.get(oid);
+    if (!existing) {
+      byOriginator.set(oid, leg);
+      continue;
+    }
+    // Prefer the leg that actually answered.
+    const existingAnswered = !!existing.answerTime;
+    const candidateAnswered = !!leg.answerTime;
+    if (!existingAnswered && candidateAnswered) {
+      byOriginator.set(oid, leg);
+    } else if (existingAnswered === candidateAnswered) {
+      // Tie-break: prefer the leg with longer duration (often the answered one).
+      const existingDur = existing.duration ?? 0;
+      const candidateDur = leg.duration ?? 0;
+      if (candidateDur > existingDur) byOriginator.set(oid, leg);
+    }
+  }
 
-interface EndpointCandidate {
-  method: "GET" | "POST";
-  url: string;
-  body?: string;
+  return {
+    calls: [...byOriginator.values()],
+    endpointUsed: `per-user iteration over ${userKeys.length} users (${allLegs.length} legs → ${byOriginator.size} unique calls)`,
+    attempts: userErrors.map((e) => ({
+      method: "GET",
+      url: `userKey=${e.userKey}`,
+      status: 0,
+      snippet: e.error,
+    })),
+  };
 }
 
 interface AttemptLog {
@@ -250,24 +281,12 @@ interface AttemptLog {
   snippet: string;
 }
 
-function enc(d: Date): string {
-  return encodeURIComponent(d.toISOString());
-}
-
 function pickString(obj: Record<string, unknown>, ...keys: string[]): string | undefined {
   for (const k of keys) {
     const v = obj[k];
     if (typeof v === "string" && v.trim()) return v.trim();
   }
   return undefined;
-}
-
-function safeJson(text: string): Record<string, unknown> | null {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
 }
 
 /**
