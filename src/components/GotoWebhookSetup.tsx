@@ -20,10 +20,12 @@ interface RegisterResult {
   status?: number;
   body?: string;
   channelId?: string;
+  channelUrl?: string;
   webhookUrl?: string;
   user_count?: number;
   successful_subscriptions?: number;
   subscriptions?: Array<{ userKey: string; status: number; ok: boolean; body: string }>;
+  attempts?: Array<{ url: string; method: string; status: number; body: string }>;
   error?: string;
 }
 
@@ -108,10 +110,32 @@ export function GotoWebhookSetup() {
         <div className="rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs">
           <div className="font-medium">Failed at step: {result.step ?? "unknown"}</div>
           {result.status && <div>Status: {result.status}</div>}
+          {result.webhookUrl && (
+            <div className="mt-1 break-all">
+              Webhook URL: <code>{result.webhookUrl}</code>
+            </div>
+          )}
           {result.body && (
             <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-[10px]">
               {result.body}
             </pre>
+          )}
+          {result.attempts && result.attempts.length > 0 && (
+            <details className="mt-2" open>
+              <summary className="cursor-pointer">
+                Channel-creation attempts ({result.attempts.length}) — interesting statuses (not 404/405) first
+              </summary>
+              <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap text-[10px]">
+                {JSON.stringify(
+                  [...result.attempts].sort((a, b) => {
+                    const interesting = (s: number) => (s === 404 || s === 405 ? 1 : 0);
+                    return interesting(a.status) - interesting(b.status);
+                  }),
+                  null,
+                  2,
+                )}
+              </pre>
+            </details>
           )}
           {result.subscriptions && result.subscriptions.length > 0 && (
             <details className="mt-2">

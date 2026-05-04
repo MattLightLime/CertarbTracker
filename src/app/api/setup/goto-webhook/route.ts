@@ -23,6 +23,18 @@ export const maxDuration = 60;
 
 const NOTIFICATION_CHANNEL_API = "https://api.goto.com/notification-channel/v1/channels";
 
+// GoTo's notification API has lived under several paths over the years and
+// the "right" one depends on whether the OAuth client is a user client or a
+// service client. Try POST then PUT against each plausible URL.
+const CHANNEL_CREATE_CANDIDATES = [
+  "https://api.goto.com/notification-channel/v1/channels",
+  "https://api.goto.com/notification-channels/v1/channels",
+  "https://api.goto.com/v1/notification-channels",
+  "https://api.goto.com/notifications/v1/channels",
+  "https://api.goto.com/call-events/v1/notification-channels",
+  "https://api.goto.com/call-history/v1/notification-channels",
+];
+
 export async function GET() {
   const auth = createSupabaseServer();
   const {
@@ -76,39 +88,60 @@ export async function POST(req: Request) {
     "certarb-web-tracking.vercel.app";
   const webhookUrl = `${proto}://${host}/api/webhooks/goto`;
 
-  // Step 1: create a notification channel.
-  const channelRes = await fetch(NOTIFICATION_CHANNEL_API, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${tokens.access_token}`,
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      channelType: "Webhook",
-      channelData: { webhookUrl },
-    }),
-  });
-  const channelText = await channelRes.text();
-  let channel: { channelId?: string } = {};
-  try {
-    channel = JSON.parse(channelText);
-  } catch {
-    /* keep raw text */
+  // Step 1: create a notification channel. Try several URLs and several
+  // body shapes, since GoTo's API has been re-organized multiple times.
+  const bodyShapes = [
+    { channelType: "Webhook", channelData: { webhookUrl } },
+    { channelType: "Webhook", webhookChannelData: { webhookUrl } },
+    { type: "Webhook", url: webhookUrl },
+    { webhookUrl },
+  ];
+
+  const channelAttempts: Array<{ url: string; method: string; status: number; body: string }> = [];
+  let channelId: string | null = null;
+  let workingChannelUrl: string | null = null;
+
+  outer: for (const url of CHANNEL_CREATE_CANDIDATES) {
+    for (const body of bodyShapes) {
+      for (const method of ["POST", "PUT"] as const) {
+        const res = await fetch(url, {
+          method,
+          headers: {
+            Authorization: `Bearer ${tokens.access_token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        const text = await res.text();
+        channelAttempts.push({ url, method, status: res.status, body: text.slice(0, 250) });
+        if (!res.ok) continue;
+        try {
+          const parsed = JSON.parse(text) as { channelId?: string; id?: string };
+          const id = parsed.channelId ?? parsed.id ?? null;
+          if (id) {
+            channelId = id;
+            workingChannelUrl = url;
+            break outer;
+          }
+        } catch {
+          // not JSON — try next
+        }
+      }
+    }
   }
-  if (!channelRes.ok || !channel.channelId) {
+
+  if (!channelId) {
     return NextResponse.json(
       {
         ok: false,
         step: "create_channel",
-        status: channelRes.status,
-        body: channelText.slice(0, 800),
         webhookUrl,
+        attempts: channelAttempts.slice(0, 30),
       },
       { status: 500 },
     );
   }
-  const channelId = channel.channelId;
 
   // Step 2: subscribe each user's call events to this channel.
   const userKeys = await listGotoUserKeys(tokens, accountKey);
@@ -163,6 +196,7 @@ export async function POST(req: Request) {
     status: successfulSubscriptions.length > 0 ? "completed" : "partial",
     error_details: {
       channelId,
+      channelUrl: workingChannelUrl,
       webhookUrl,
       userKeys,
       subscriptions,
@@ -174,6 +208,7 @@ export async function POST(req: Request) {
   return NextResponse.json({
     ok: true,
     channelId,
+    channelUrl: workingChannelUrl,
     webhookUrl,
     user_count: userKeys.length,
     successful_subscriptions: successfulSubscriptions.length,
