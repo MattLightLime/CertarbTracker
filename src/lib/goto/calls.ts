@@ -76,12 +76,33 @@ export async function getGotoUserInfo(tokens: GotoTokens): Promise<GotoUserInfo>
     })();
     if (!data) continue;
 
+    // /users/v1/me returns { items: [{ accountKey, ... }] } — flatten it.
+    const items = data.items as unknown;
+    const flat: Record<string, unknown> =
+      Array.isArray(items) && items.length > 0 && typeof items[0] === "object" && items[0] !== null
+        ? { ...(items[0] as Record<string, unknown>), ...data }
+        : data;
+
+    // SCIM-style "accounts" array on /identity/v1/Users/me — first one wins.
+    const accountsExt = (flat["urn:scim:schemas:extension:getgo:1.0"] as
+      | { accounts?: Array<{ value?: string }> }
+      | undefined)?.accounts;
+    const accountKeyFromScim =
+      accountsExt && accountsExt.length > 0 ? accountsExt[0]?.value : undefined;
+
+    // Nested organization.id (visible on /users/v1/lines).
+    const orgObj = flat.organization as { id?: string; name?: string } | undefined;
+
+    const accountKey =
+      pickString(flat, "accountKey", "accountId") ?? accountKeyFromScim?.trim();
+    if (!accountKey) continue; // try next endpoint
+
     return {
-      id: pickString(data, "id", "userKey", "key"),
-      email: pickString(data, "email", "primaryEmail"),
-      accountKey: pickString(data, "accountKey", "accountId"),
-      organizationKey: pickString(data, "organizationKey", "organizationId"),
-      primaryExtensionNumber: pickString(data, "primaryExtensionNumber", "extensionNumber"),
+      id: pickString(flat, "id", "userKey", "key"),
+      email: pickString(flat, "email", "primaryEmail", "userName"),
+      accountKey,
+      organizationKey: orgObj?.id?.trim() ?? pickString(flat, "organizationKey", "organizationId"),
+      primaryExtensionNumber: pickString(flat, "primaryExtensionNumber", "extensionNumber", "number"),
       raw: data,
     };
   }
@@ -111,6 +132,19 @@ export async function pullGotoCalls(
   // The scope on issued tokens is "cr.v1.read", which historically maps to
   // /call-reports/v1 paths but newer accounts may use /cr/v1. Try both.
   const candidates: EndpointCandidate[] = [];
+
+  // Most likely: /call-history/v1/calls expects accountKey + from/to as
+  // query params (the API explicitly told us "accountKey is mandatory").
+  if (accountKey) {
+    candidates.push({
+      method: "GET",
+      url: `${API}/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${sIso}&to=${eIso}`,
+    });
+    candidates.push({
+      method: "GET",
+      url: `${API}/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&startTime=${sIso}&endTime=${eIso}`,
+    });
+  }
 
   if (userId) {
     // /call-history/v1 — the most commonly-live endpoint, parameters vary.
