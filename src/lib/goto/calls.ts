@@ -217,24 +217,29 @@ export async function pullGotoCalls(
     throw new Error("No users found on GoTo account");
   }
 
+  type UserPullResult =
+    | { ok: true; userKey: string; calls: RawGotoCall[] }
+    | { ok: false; userKey: string; error: string };
+
   // Pull each user's call legs in parallel (5 at a time so we don't hammer rate limits).
   const allLegs: RawGotoCall[] = [];
   const userErrors: Array<{ userKey: string; error: string }> = [];
   const CONCURRENCY = 5;
   for (let i = 0; i < userKeys.length; i += CONCURRENCY) {
     const batch = userKeys.slice(i, i + CONCURRENCY);
-    const results = await Promise.all(
-      batch.map(async (uk) => {
+    const results: UserPullResult[] = await Promise.all(
+      batch.map(async (uk): Promise<UserPullResult> => {
         try {
-          return { userKey: uk, calls: await pullCallsForUser(tokens, accountKey, uk, since, until) };
+          const calls = await pullCallsForUser(tokens, accountKey, uk, since, until);
+          return { ok: true, userKey: uk, calls };
         } catch (err) {
-          return { userKey: uk, error: err instanceof Error ? err.message : String(err) };
+          return { ok: false, userKey: uk, error: err instanceof Error ? err.message : String(err) };
         }
       }),
     );
     for (const r of results) {
-      if ("calls" in r) allLegs.push(...r.calls);
-      else if (r.error) userErrors.push({ userKey: r.userKey, error: r.error });
+      if (r.ok) allLegs.push(...r.calls);
+      else userErrors.push({ userKey: r.userKey, error: r.error });
     }
   }
 
