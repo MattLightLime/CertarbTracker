@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    {
+      "path": "/api/cron/run-matching",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/cron/sync-ads",
+      "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/cron/sync-gsheets",
+      "schedule": "30 6 * * *"
+    },
+    {
+      "path": "/api/cron/sync-goto",
+      "schedule": "0 6 * * *"
+    }
+  ]
+}
