@@ -43,28 +43,51 @@ export interface GotoUserInfo {
 
 /**
  * Fetches the current user's profile, including the account/org key needed
- * for downstream call-history calls.
+ * for downstream call-history calls. GoTo has at least three identity
+ * endpoints active across their migration; we try each until one returns 200.
  */
 export async function getGotoUserInfo(tokens: GotoTokens): Promise<GotoUserInfo> {
-  const res = await fetch(`${API}/users/v1/users/me`, {
-    headers: {
-      Authorization: `Bearer ${tokens.access_token}`,
-      Accept: "application/json",
-    },
-  });
-  const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`GoTo /users/v1/users/me failed (${res.status}): ${text.slice(0, 500)}`);
+  const endpoints = [
+    `${API}/admin/rest/v1/me`,
+    `${API}/identity/v1/Users/me`,
+    `${API}/users/v1/me`,
+    `${API}/users/v1/users/me`,
+    "https://api.jive.com/users/v1/users/me",
+  ];
+
+  const attempts: { url: string; status: number; snippet: string }[] = [];
+  for (const url of endpoints) {
+    const res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${tokens.access_token}`,
+        Accept: "application/json",
+      },
+    });
+    const text = await res.text();
+    attempts.push({ url, status: res.status, snippet: text.slice(0, 150) });
+    if (!res.ok) continue;
+
+    const data = (() => {
+      try {
+        return JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })();
+    if (!data) continue;
+
+    return {
+      id: pickString(data, "id", "userKey", "key"),
+      email: pickString(data, "email", "primaryEmail"),
+      accountKey: pickString(data, "accountKey", "accountId"),
+      organizationKey: pickString(data, "organizationKey", "organizationId"),
+      primaryExtensionNumber: pickString(data, "primaryExtensionNumber", "extensionNumber"),
+      raw: data,
+    };
   }
-  const data = JSON.parse(text) as Record<string, unknown>;
-  return {
-    id: pickString(data, "id", "userKey", "key"),
-    email: pickString(data, "email", "primaryEmail"),
-    accountKey: pickString(data, "accountKey", "accountId"),
-    organizationKey: pickString(data, "organizationKey", "organizationId"),
-    primaryExtensionNumber: pickString(data, "primaryExtensionNumber", "extensionNumber"),
-    raw: data,
-  };
+
+  const summary = attempts.map((a) => `${a.url.replace(API, "")} → ${a.status}`).join(" | ");
+  throw new Error(`No GoTo identity endpoint succeeded. Tried: ${summary}`);
 }
 
 /**
