@@ -35,17 +35,25 @@ export async function runMatching(
 ): Promise<RunMatchingResult> {
   const limit = options.batchLimit ?? 1000;
 
-  // Quotes with no existing match.
+  // Skip quotes that already have an active (non-rejected) match.
   const { data: matched } = await supabase
     .from("lead_quote_matches")
-    .select("jobber_quote_id");
-  const matchedIds = new Set((matched ?? []).map((m) => m.jobber_quote_id));
+    .select("jobber_quote_id, status");
+  const matchedIds = new Set(
+    (matched ?? [])
+      .filter((m) => m.status !== "rejected")
+      .map((m) => m.jobber_quote_id),
+  );
 
+  // Quotes already in the pending review queue are RE-tried — new leads may
+  // have arrived since the last run that change the outcome.
   const { data: pendingQueue } = await supabase
     .from("manual_review_queue")
-    .select("jobber_quote_id")
+    .select("id, jobber_quote_id")
     .eq("status", "pending");
-  const reviewIds = new Set((pendingQueue ?? []).map((m) => m.jobber_quote_id));
+  const pendingReviewByQuote = new Map(
+    (pendingQueue ?? []).map((r) => [r.jobber_quote_id as string, r.id as string]),
+  );
 
   const { data: quotes, error } = await supabase
     .from("jobber_quotes")
@@ -68,13 +76,16 @@ export async function runMatching(
   };
 
   for (const q of quotes ?? []) {
-    if (matchedIds.has(q.id) || reviewIds.has(q.id)) continue;
+    if (matchedIds.has(q.id)) continue; // already matched — leave it
     result.considered += 1;
 
+    const existingReviewId = pendingReviewByQuote.get(q.id);
     const anchor = q.drafted_date ?? q.sent_date ?? null;
     const candidates = await findCandidates(supabase, q, anchor);
 
     if (candidates.length === 0) {
+      // No candidates — leave existing review row in place if any, otherwise create one.
+      if (existingReviewId) continue;
       const suggestedSlug = jobberRawSourceToSlug(q.lead_source_raw);
       const suggestedSourceId = suggestedSlug ? sourceBySlug.get(suggestedSlug) ?? null : null;
       const { error } = await supabase.from("manual_review_queue").insert({
@@ -101,23 +112,55 @@ export async function runMatching(
         date_proximity_days: best.date_proximity_days,
         status: "auto",
       });
-      if (error) result.errors += 1;
-      else result.auto_matches += 1;
+      if (error) {
+        result.errors += 1;
+      } else {
+        result.auto_matches += 1;
+        // If this quote was sitting in review, mark it resolved.
+        if (existingReviewId) {
+          await supabase
+            .from("manual_review_queue")
+            .update({
+              status: "resolved",
+              resolution: "auto_rematch",
+              resolved_lead_id: best.lead_id,
+              resolved_at: new Date().toISOString(),
+            })
+            .eq("id", existingReviewId);
+        }
+      }
     } else {
       const reason = best.confidence >= 0.5 ? "low_confidence_match" : "no_matching_lead";
-      const { error } = await supabase.from("manual_review_queue").insert({
-        jobber_quote_id: q.id,
-        reason,
-        suggested_lead_id: best.lead_id,
-        candidate_leads: candidates.slice(0, 5).map((c) => ({
-          lead_id: c.lead_id,
-          confidence: c.confidence,
-          method: c.method,
-        })),
-      });
-      if (error) result.errors += 1;
-      else if (reason === "low_confidence_match") result.review_low_confidence += 1;
-      else result.review_no_match += 1;
+      const candidatePayload = candidates.slice(0, 5).map((c) => ({
+        lead_id: c.lead_id,
+        confidence: c.confidence,
+        method: c.method,
+      }));
+      if (existingReviewId) {
+        // Update the existing row with the latest suggestions instead of inserting a duplicate.
+        const { error } = await supabase
+          .from("manual_review_queue")
+          .update({
+            reason,
+            suggested_lead_id: best.lead_id,
+            candidate_leads: candidatePayload,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingReviewId);
+        if (error) result.errors += 1;
+        else if (reason === "low_confidence_match") result.review_low_confidence += 1;
+        else result.review_no_match += 1;
+      } else {
+        const { error } = await supabase.from("manual_review_queue").insert({
+          jobber_quote_id: q.id,
+          reason,
+          suggested_lead_id: best.lead_id,
+          candidate_leads: candidatePayload,
+        });
+        if (error) result.errors += 1;
+        else if (reason === "low_confidence_match") result.review_low_confidence += 1;
+        else result.review_no_match += 1;
+      }
     }
   }
 
