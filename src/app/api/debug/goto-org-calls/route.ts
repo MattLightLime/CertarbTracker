@@ -8,12 +8,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/debug/goto-org-calls
- *
- * Probes account-/organization-level call history endpoints. The plain
- * /call-history/v1/calls endpoint silently filters to the authenticated
- * user; we need one that returns calls across the whole org including
- * shared queues and other agents' lines.
+ * Round 2: list users in the account, then probe call-history per-user.
+ * Also probe voice-admin sub-paths to find the queues/lines listing.
  */
 export async function GET() {
   const auth = createSupabaseServer();
@@ -27,74 +23,97 @@ export async function GET() {
   const tokens = await getGotoAccessToken(createSupabaseAdmin());
   const info = await getGotoUserInfo(tokens);
   const accountKey = info.accountKey ?? "";
-  const orgKey = info.organizationKey ?? "";
 
+  const headers = {
+    Authorization: `Bearer ${tokens.access_token}`,
+    Accept: "application/json",
+  };
+
+  // 1. Get FULL user list (no truncation)
+  const usersRes = await fetch(
+    `https://api.goto.com/users/v1/users?accountKey=${encodeURIComponent(accountKey)}&pageSize=200`,
+    { headers },
+  );
+  const usersText = await usersRes.text();
+  const usersBody = safeJson(usersText) as { items?: Array<{ userKey?: string; userId?: string; primaryEmail?: string }> } | null;
+  const users = usersBody?.items ?? [];
+
+  // 2. For each user, try call-history with userKey
   const until = new Date();
-  const since = new Date(until.getTime() - 86_400_000);
+  const since = new Date(until.getTime() - 30 * 86_400_000); // 30 days
   const fromIso = encodeURIComponent(since.toISOString());
   const toIso = encodeURIComponent(until.toISOString());
 
-  const probes: Array<{ method: "GET" | "POST"; url: string; body?: string }> = [
-    // Variants of /call-history/v1 with different scoping params
-    { method: "GET", url: `https://api.goto.com/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}&scope=account` },
-    { method: "GET", url: `https://api.goto.com/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}&allUsers=true` },
-    { method: "GET", url: `https://api.goto.com/call-history/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/call-history/v1/organizations/${encodeURIComponent(accountKey)}/calls?from=${fromIso}&to=${toIso}` },
-    // /admin and /voice-admin paths
-    { method: "GET", url: `https://api.goto.com/admin/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/voice-admin/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/voice-admin/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/voice-admin/v1/accounts/${encodeURIComponent(accountKey)}` },
-    { method: "GET", url: `https://api.goto.com/voice-admin/v1/lines?accountKey=${encodeURIComponent(accountKey)}` },
-    { method: "GET", url: `https://api.goto.com/voice-admin/v1/queues?accountKey=${encodeURIComponent(accountKey)}` },
-    // Contact center analytics
-    { method: "GET", url: `https://api.goto.com/cc-analytics/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/cc-analytics/v1/accounts/${encodeURIComponent(accountKey)}/calls?from=${fromIso}&to=${toIso}` },
-    // Queue caller
-    { method: "GET", url: `https://api.goto.com/queue-caller/v1/queues?accountKey=${encodeURIComponent(accountKey)}` },
-    { method: "GET", url: `https://api.goto.com/queue-caller/v1/calls?accountKey=${encodeURIComponent(accountKey)}` },
-    // Call reports v1 — GET variants (the POST one returned 403 with our read-only scope)
-    { method: "GET", url: `https://api.goto.com/call-reports/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/call-reports/v1/reports/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}` },
-    { method: "GET", url: `https://api.goto.com/cr/v1/calls?accountKey=${encodeURIComponent(accountKey)}&from=${fromIso}&to=${toIso}` },
-    // Lines/users at the account level (to confirm we can list other agents)
-    { method: "GET", url: `https://api.goto.com/users/v1/users?accountKey=${encodeURIComponent(accountKey)}` },
-    { method: "GET", url: `https://api.goto.com/users/v1/lines?accountKey=${encodeURIComponent(accountKey)}` },
-  ];
-
-  const results = await Promise.all(
-    probes.map(async (p) => {
-      try {
-        const res = await fetch(p.url, {
-          method: p.method,
-          headers: {
-            Authorization: `Bearer ${tokens.access_token}`,
-            Accept: "application/json",
-            ...(p.body ? { "Content-Type": "application/json" } : {}),
-          },
-          ...(p.body ? { body: p.body } : {}),
-        });
-        const text = await res.text();
-        let body: unknown = text;
-        try {
-          body = JSON.parse(text);
-        } catch {
-          /* keep as text */
+  const perUser = await Promise.all(
+    users.slice(0, 10).map(async (u) => {
+      const userKey = u.userKey;
+      if (!userKey) return { user: u, error: "no userKey" };
+      const url = `https://api.goto.com/call-history/v1/calls?accountKey=${encodeURIComponent(accountKey)}&userKey=${encodeURIComponent(userKey)}&from=${fromIso}&to=${toIso}&pageSize=5`;
+      const res = await fetch(url, { headers });
+      const text = await res.text();
+      let body: unknown = text;
+      try { body = JSON.parse(text); } catch { /* keep as text */ }
+      // Trim items
+      if (typeof body === "object" && body !== null) {
+        const obj = body as { items?: unknown[] };
+        if (Array.isArray(obj.items)) {
+          obj.items = obj.items.slice(0, 1);
         }
-        // Trim large arrays so the response is readable
-        if (typeof body === "object" && body !== null) {
-          const obj = body as { items?: unknown[]; results?: unknown[]; data?: unknown[] };
-          if (Array.isArray(obj.items)) {
-            obj.items = obj.items.slice(0, 2);
-            (obj as Record<string, unknown>)._itemCount = `truncated to 2`;
-          }
-        }
-        return { url: p.url, method: p.method, status: res.status, body };
-      } catch (err) {
-        return { url: p.url, method: p.method, error: err instanceof Error ? err.message : String(err) };
       }
+      return { userKey, status: res.status, sample: body };
     }),
   );
 
-  return NextResponse.json({ accountKey, orgKey, results });
+  // 3. Voice-admin sub-paths (we know /voice-admin/v1/accounts/{key} works)
+  const voiceAdminProbes = [
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/users`,
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/lines`,
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/queues`,
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/extensions`,
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/auto-attendants`,
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/phone-numbers`,
+    `https://api.goto.com/voice-admin/v1/accounts/${accountKey}/dids`,
+  ];
+  const voiceAdminResults = await Promise.all(
+    voiceAdminProbes.map(async (url) => {
+      const res = await fetch(url, { headers });
+      const text = await res.text();
+      let body: unknown = text;
+      try { body = JSON.parse(text); } catch { /* keep as text */ }
+      if (typeof body === "object" && body !== null) {
+        const obj = body as { items?: unknown[] };
+        if (Array.isArray(obj.items)) obj.items = obj.items.slice(0, 3);
+      }
+      return { url, status: res.status, body };
+    }),
+  );
+
+  // 4. Try call-history with no userKey but in different shapes that might broaden scope
+  const broadScope = [
+    `https://api.goto.com/call-history/v1/account/${accountKey}/calls?from=${fromIso}&to=${toIso}`,
+    `https://api.goto.com/call-history/v1/calls?accountKey=${accountKey}&from=${fromIso}&to=${toIso}&context=ACCOUNT`,
+    `https://api.goto.com/call-history/v1/calls?accountKey=${accountKey}&from=${fromIso}&to=${toIso}&perspective=account`,
+  ];
+  const broadScopeResults = await Promise.all(
+    broadScope.map(async (url) => {
+      const res = await fetch(url, { headers });
+      const text = await res.text();
+      let body: unknown = text;
+      try { body = JSON.parse(text); } catch { /* keep as text */ }
+      return { url, status: res.status, body };
+    }),
+  );
+
+  return NextResponse.json({
+    accountKey,
+    user_count: users.length,
+    users: users.map((u) => ({ userKey: u.userKey, primaryEmail: u.primaryEmail })),
+    per_user_call_history: perUser,
+    voice_admin: voiceAdminResults,
+    broad_scope: broadScopeResults,
+  });
+}
+
+function safeJson(t: string): unknown {
+  try { return JSON.parse(t); } catch { return null; }
 }
