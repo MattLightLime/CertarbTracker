@@ -1,6 +1,7 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
+import { GotoCsvUploadForm } from "@/components/GotoCsvUploadForm";
 
 export const dynamic = "force-dynamic";
 
@@ -33,15 +34,25 @@ export default async function ImportPage() {
       </section>
 
       <section className="rounded-lg border border-border p-6">
-        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync</h2>
+        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync (API — limited)</h2>
         <p className="mb-3 text-xs text-muted-foreground">
-          Pulls inbound call records since the last successful sync (or 6h, capped at 7 days),
-          maps the Participants label to a lead source, and creates leads + call records.
-          Runs automatically every 6 hours via cron; this button forces a manual pull.
-          Requires <code>GOTO_CLIENT_ID</code>, <code>GOTO_CLIENT_SECRET</code>,{" "}
-          <code>GOTO_ACCOUNT_KEY</code>, and <code>GOTO_REFRESH_TOKEN</code> env vars.
+          Pulls calls via the per-user GoTo API. <strong>Only catches calls answered by an
+          individual user</strong> — queue-routed calls, AI-receptionist calls, and missed-by-everyone
+          calls are not visible in the per-user history. Use the CSV import below for full coverage.
         </p>
         <GotoSyncButton />
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">GoTo Call Reports CSV</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Export from GoTo Admin → <strong>Call Reports → All calls</strong> → Export → CSV.
+          Captures every call (including queue + AI receptionist + missed). Idempotent — safe to
+          re-upload overlapping date ranges. Inbound rows with a 10-digit caller phone become leads;
+          attribution lands when a participant phone matches a configured tracking number on{" "}
+          <code>lead_sources.goto_number</code>.
+        </p>
+        <GotoCsvUploadForm />
       </section>
 
       <section>
