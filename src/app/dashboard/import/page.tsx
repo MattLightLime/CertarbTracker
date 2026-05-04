@@ -2,6 +2,7 @@ import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
 import { GotoCsvUploadForm } from "@/components/GotoCsvUploadForm";
+import { GotoWebhookSetup } from "@/components/GotoWebhookSetup";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,17 @@ export default async function ImportPage() {
           The kind (quotes / jobs / invoices) is auto-detected from the header row, or you can pick it
           explicitly. Re-uploading the same export is safe — rows upsert on the natural key.
         </p>
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">GoTo real-time webhook (recommended)</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Registers our app as a webhook receiver with GoTo. Every call event fires to{" "}
+          <code>/api/webhooks/goto</code> in real time — including queue calls, AI receptionist
+          handoffs, and missed calls. No polling, no CSV uploads. The setup creates a notification
+          channel and subscribes each user&apos;s call events to it.
+        </p>
+        <GotoWebhookSetup />
       </section>
 
       <section className="rounded-lg border border-border p-6">
