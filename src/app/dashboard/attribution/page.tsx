@@ -26,8 +26,8 @@ export default async function AttributionPage({
     .limit(200);
 
   const filtered = (quotes ?? []).filter((row) => {
-    const matches = (row as { lead_quote_matches?: { status: string }[] }).lead_quote_matches ?? [];
-    const reviews = (row as { manual_review_queue?: { status: string }[] }).manual_review_queue ?? [];
+    const matches = (row as unknown as { lead_quote_matches?: { status: string }[] }).lead_quote_matches ?? [];
+    const reviews = (row as unknown as { manual_review_queue?: { status: string }[] }).manual_review_queue ?? [];
     const hasMatch = matches.some((m) => m.status !== "rejected");
     const hasReview = reviews.some((r) => r.status === "pending");
     if (searchParams.attribution === "matched") return hasMatch;
@@ -89,8 +89,8 @@ export default async function AttributionPage({
           </thead>
           <tbody>
             {filtered.map((q) => {
-              const matches = (q as { lead_quote_matches?: { status: string; match_method: string; match_confidence: number; leads: { first_name: string | null; last_name: string | null; lead_sources?: { display_name: string } | null } | null }[] }).lead_quote_matches ?? [];
-              const reviews = (q as { manual_review_queue?: { status: string }[] }).manual_review_queue ?? [];
+              const matches = (q as unknown as { lead_quote_matches?: { status: string; match_method: string; match_confidence: number; leads: { first_name: string | null; last_name: string | null; lead_sources?: { display_name: string } | null } | null }[] }).lead_quote_matches ?? [];
+              const reviews = (q as unknown as { manual_review_queue?: { status: string }[] }).manual_review_queue ?? [];
               const activeMatch = matches.find((m) => m.status !== "rejected");
               const review = reviews.find((r) => r.status === "pending");
 

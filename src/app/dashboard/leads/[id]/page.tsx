@@ -21,8 +21,8 @@ export default async function LeadDetailPage({
 
   if (!lead) notFound();
 
-  const matches = (lead as { lead_quote_matches?: unknown[] }).lead_quote_matches ?? [];
-  const source = (lead as { lead_sources?: { display_name?: string } | null }).lead_sources;
+  const matches = (lead as unknown as { lead_quote_matches?: unknown[] }).lead_quote_matches ?? [];
+  const source = (lead as unknown as { lead_sources?: { display_name?: string } | null }).lead_sources;
 
   return (
     <div className="space-y-6">

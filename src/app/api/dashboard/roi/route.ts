@@ -48,12 +48,20 @@ export async function GET(req: Request) {
           .lte("period_end", to),
       ]);
 
-      const quotes = quoteRows ?? [];
-      const wonQuotes = quotes.filter(
-        (r) => (r as { jobber_quotes: { status: string } }).jobber_quotes.status === "Converted",
-      );
+      type RoiRow = {
+        jobber_quotes: {
+          id: string;
+          status: string;
+          total: number | null;
+          drafted_date: string | null;
+          converted_date: string | null;
+        };
+        leads: { lead_source_id: string | null };
+      };
+      const quotes = (quoteRows ?? []) as unknown as RoiRow[];
+      const wonQuotes = quotes.filter((r) => r.jobber_quotes.status === "Converted");
       const wonRevenue = wonQuotes.reduce(
-        (sum, r) => sum + Number((r as { jobber_quotes: { total: number | null } }).jobber_quotes.total ?? 0),
+        (sum, r) => sum + Number(r.jobber_quotes.total ?? 0),
         0,
       );
       const spend = (spendRows ?? []).reduce((sum, r) => sum + Number(r.spend_amount ?? 0), 0);

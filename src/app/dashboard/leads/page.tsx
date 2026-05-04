@@ -86,7 +86,7 @@ export default async function LeadsPage({
           </thead>
           <tbody>
             {(leads ?? []).map((l) => {
-              const src = (l as { lead_sources?: { display_name?: string } | null }).lead_sources;
+              const src = (l as unknown as { lead_sources?: { display_name?: string } | null }).lead_sources;
               return (
                 <tr key={l.id} className="border-t border-border hover:bg-muted/40">
                   <td className="px-3 py-2 text-xs text-muted-foreground">

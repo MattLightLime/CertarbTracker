@@ -52,8 +52,8 @@ export async function GET(req: Request) {
   let filtered = data ?? [];
   if (attribution) {
     filtered = filtered.filter((row) => {
-      const matches = (row as { lead_quote_matches?: { status: string }[] }).lead_quote_matches ?? [];
-      const reviews = (row as { manual_review_queue?: { status: string }[] }).manual_review_queue ?? [];
+      const matches = (row as unknown as { lead_quote_matches?: { status: string }[] }).lead_quote_matches ?? [];
+      const reviews = (row as unknown as { manual_review_queue?: { status: string }[] }).manual_review_queue ?? [];
       const hasActiveMatch = matches.some((m) => m.status !== "rejected");
       const hasPendingReview = reviews.some((r) => r.status === "pending");
       if (attribution === "matched") return hasActiveMatch;

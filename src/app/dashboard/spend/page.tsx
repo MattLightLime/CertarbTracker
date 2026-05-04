@@ -50,7 +50,7 @@ export default async function SpendPage() {
             </thead>
             <tbody>
               {(spend ?? []).map((s) => {
-                const src = (s as { lead_sources?: { display_name?: string } | null }).lead_sources;
+                const src = (s as unknown as { lead_sources?: { display_name?: string } | null }).lead_sources;
                 return (
                   <tr key={s.id} className="border-t border-border">
                     <td className="px-3 py-2">{src?.display_name ?? "—"}</td>
