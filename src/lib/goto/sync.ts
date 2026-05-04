@@ -14,7 +14,7 @@ import { normalizePhone } from "@/lib/utils/phone";
 import { gotoLabelToSourceSlug } from "@/lib/utils/goto-labels";
 import { finishSync, startSync } from "@/lib/sync/log";
 import { getGotoAccessToken } from "./auth";
-import { flattenParticipants, pullGotoCalls, type RawGotoCall } from "./calls";
+import { flattenParticipants, getGotoUserInfo, pullGotoCalls, type RawGotoCall } from "./calls";
 
 const MAX_WINDOW_DAYS = 7;
 const DEFAULT_LOOKBACK_HOURS = 6;
@@ -27,6 +27,7 @@ export interface SyncGotoResult {
   call_records_upserted: number;
   leads_upserted: number;
   errors: number;
+  endpoint_used?: string;
   message?: string;
 }
 
@@ -41,9 +42,13 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
   });
 
   let calls: RawGotoCall[] = [];
+  let endpointUsed: string | undefined;
   try {
     const tokens = await getGotoAccessToken(supabase);
-    calls = await pullGotoCalls(tokens, since, until);
+    const user = await getGotoUserInfo(tokens);
+    const result = await pullGotoCalls(tokens, since, until, user);
+    calls = result.calls;
+    endpointUsed = result.endpointUsed;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await finishSync(supabase, logId, "failed", {}, { message });
@@ -170,6 +175,7 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     call_records_upserted: callsUpserted,
     leads_upserted: leadsUpserted,
     errors,
+    endpoint_used: endpointUsed,
   };
 }
 

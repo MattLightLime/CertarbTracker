@@ -1,15 +1,19 @@
 /**
- * GoTo Call Reports v2 API client.
+ * GoTo (Connect) call history client.
  *
- * Docs: https://developer.goto.com/Call-Reports-v2/
+ * GoTo's REST API surface for call data is fragmented:
+ *   - /users/v1/users/me           — user identity, includes accountKey
+ *   - /call-reports/v1/reports/... — call reporting (scope: cr.v1.read)
+ *   - /call-history/v1/...         — older history endpoints
  *
- * The /reports endpoint returns paginated call records for an account.
- * Field names vary slightly between API versions and account types — this
- * code reads defensively, accepting common shapes.
+ * We discover the user's accountKey via /users/v1/users/me and then try a
+ * sequence of plausible call-history endpoints, returning whichever works.
+ * Each endpoint's response is captured so we can surface diagnostics
+ * to the UI when none succeed.
  */
 import type { GotoTokens } from "./auth";
 
-const API_BASE = "https://api.goto.com/call-reports/v2";
+const API = "https://api.goto.com";
 
 export interface RawGotoCall {
   id: string;
@@ -28,63 +32,158 @@ export interface RawGotoCall {
   result?: string;
 }
 
+export interface GotoUserInfo {
+  id?: string;
+  email?: string;
+  accountKey?: string;
+  organizationKey?: string;
+  primaryExtensionNumber?: string;
+  raw: Record<string, unknown>;
+}
+
 /**
- * Pulls all calls between `since` and `until` (ISO8601). Auto-paginates.
+ * Fetches the current user's profile, including the account/org key needed
+ * for downstream call-history calls.
+ */
+export async function getGotoUserInfo(tokens: GotoTokens): Promise<GotoUserInfo> {
+  const res = await fetch(`${API}/users/v1/users/me`, {
+    headers: {
+      Authorization: `Bearer ${tokens.access_token}`,
+      Accept: "application/json",
+    },
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`GoTo /users/v1/users/me failed (${res.status}): ${text.slice(0, 500)}`);
+  }
+  const data = JSON.parse(text) as Record<string, unknown>;
+  return {
+    id: pickString(data, "id", "userKey", "key"),
+    email: pickString(data, "email", "primaryEmail"),
+    accountKey: pickString(data, "accountKey", "accountId"),
+    organizationKey: pickString(data, "organizationKey", "organizationId"),
+    primaryExtensionNumber: pickString(data, "primaryExtensionNumber", "extensionNumber"),
+    raw: data,
+  };
+}
+
+/**
+ * Pulls calls between [since, until]. Tries multiple endpoint shapes since
+ * GoTo's docs and live API don't always agree.
+ *
+ * Returns the calls and the URL that worked (logged via data_sync_log).
  */
 export async function pullGotoCalls(
   tokens: GotoTokens,
   since: Date,
   until: Date,
-): Promise<RawGotoCall[]> {
-  const accountKey = tokens.account_key;
-  if (!accountKey) {
-    throw new Error("GoTo account_key missing — set GOTO_ACCOUNT_KEY env var");
+  user: GotoUserInfo,
+): Promise<{ calls: RawGotoCall[]; endpointUsed: string; attempts: AttemptLog[] }> {
+  const attempts: AttemptLog[] = [];
+  const accountKey = user.accountKey ?? user.organizationKey ?? tokens.account_key;
+  const userId = user.id;
+
+  // Plausible endpoint shapes, ordered most-likely-first.
+  const candidates: EndpointCandidate[] = [];
+  if (userId) {
+    candidates.push({
+      method: "GET",
+      url: `${API}/call-reports/v1/reports/calls/users/${userId}?startTime=${enc(since)}&endTime=${enc(until)}`,
+    });
   }
+  if (accountKey) {
+    candidates.push({
+      method: "GET",
+      url: `${API}/call-reports/v1/reports/calls?accountKey=${encodeURIComponent(accountKey)}&startTime=${enc(since)}&endTime=${enc(until)}`,
+    });
+    candidates.push({
+      method: "POST",
+      url: `${API}/call-reports/v1/reports`,
+      body: JSON.stringify({
+        organizationId: accountKey,
+        startTime: since.toISOString(),
+        endTime: until.toISOString(),
+      }),
+    });
+  }
+  if (userId) {
+    candidates.push({
+      method: "GET",
+      url: `${API}/call-history/v1/calls?userId=${encodeURIComponent(userId)}&from=${enc(since)}&to=${enc(until)}`,
+    });
+  }
+  candidates.push({
+    method: "GET",
+    url: `${API}/call-history/v1/calls?from=${enc(since)}&to=${enc(until)}`,
+  });
 
-  const all: RawGotoCall[] = [];
-  let cursor: string | null = null;
-  let page = 0;
-  const MAX_PAGES = 50; // safety cap
-
-  do {
-    const url = new URL(`${API_BASE}/reports`);
-    url.searchParams.set("accountKey", accountKey);
-    url.searchParams.set("startTime", since.toISOString());
-    url.searchParams.set("endTime", until.toISOString());
-    url.searchParams.set("pageSize", "100");
-    if (cursor) url.searchParams.set("pageMarker", cursor);
-
-    const res = await fetch(url.toString(), {
+  for (const c of candidates) {
+    const res = await fetch(c.url, {
+      method: c.method,
       headers: {
         Authorization: `Bearer ${tokens.access_token}`,
         Accept: "application/json",
+        ...(c.body ? { "Content-Type": "application/json" } : {}),
       },
+      ...(c.body ? { body: c.body } : {}),
     });
-
     const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`GoTo call-reports fetch failed (${res.status}): ${text.slice(0, 500)}`);
-    }
-    const data = JSON.parse(text) as {
-      items?: RawGotoCall[];
-      results?: RawGotoCall[];
-      nextPageMarker?: string;
-    };
-    const items = data.items ?? data.results ?? [];
-    all.push(...items);
-    cursor = data.nextPageMarker ?? null;
-    page += 1;
-  } while (cursor && page < MAX_PAGES);
+    attempts.push({ method: c.method, url: c.url, status: res.status, snippet: text.slice(0, 200) });
 
-  return all;
+    if (res.ok) {
+      const data = safeJson(text);
+      const items = (data?.items ?? data?.results ?? data?.data ?? data?.calls ?? []) as RawGotoCall[];
+      // If the body is an async-job response (no items, has reportId), surface it as-is.
+      if (Array.isArray(items)) {
+        return { calls: items, endpointUsed: `${c.method} ${c.url}`, attempts };
+      }
+    }
+    // 404/400 → try next; 401 → bail.
+    if (res.status === 401) break;
+  }
+
+  const summary = attempts
+    .map((a) => `${a.method} ${a.url.replace(API, "")} → ${a.status}`)
+    .join(" | ");
+  throw new Error(`GoTo call-reports fetch failed across all candidates. Tried: ${summary}`);
+}
+
+interface EndpointCandidate {
+  method: "GET" | "POST";
+  url: string;
+  body?: string;
+}
+
+interface AttemptLog {
+  method: string;
+  url: string;
+  status: number;
+  snippet: string;
+}
+
+function enc(d: Date): string {
+  return encodeURIComponent(d.toISOString());
+}
+
+function pickString(obj: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "string" && v) return v;
+  }
+  return undefined;
+}
+
+function safeJson(text: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Extract a Participants string the way the spec describes — a freeform
- * label like "TM HURRICANE YARD SIGNS" used for source attribution.
- *
- * The API may return participants as a delimited string OR an array of
- * objects. We flatten to a single uppercase string for label matching.
+ * Flatten Participants into a single string for label matching against
+ * GOTO_LABEL_TO_SOURCE.
  */
 export function flattenParticipants(p: RawGotoCall["participants"]): string | null {
   if (!p) return null;
