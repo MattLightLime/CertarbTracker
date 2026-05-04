@@ -112,12 +112,33 @@ export async function POST(req: Request) {
     `https://api.goto.com/call-events/v1/notifications/${firstUserKey}/channels`,
   ].filter(Boolean);
 
-  const channelAttempts: Array<{ url: string; method: string; status: number; body: string }> = [];
+  const channelAttempts: Array<{ url: string; method: string; status: number; body: string; allow?: string }> = [];
   let channelId: string | null = null;
   let workingChannelUrl: string | null = null;
   let directSubscriptionMode = false;
 
-  outer: for (const url of allCandidates) {
+  // First pass: GET each base URL to discover what's there + capture Allow
+  // headers from 405s to see what method the URL DOES accept.
+  for (const url of allCandidates) {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${tokens.access_token}`,
+        Accept: "application/json",
+      },
+    });
+    const text = await res.text();
+    const allow = res.headers.get("allow") ?? res.headers.get("Allow") ?? undefined;
+    channelAttempts.push({ url, method: "GET (probe)", status: res.status, body: text.slice(0, 250), allow });
+  }
+
+  // Add channelType-suffixed sub-resource paths (some APIs route /channels/{type}).
+  const subTypeCandidates = allCandidates
+    .map((u) => `${u}/Webhook`)
+    .concat(allCandidates.map((u) => u.replace("/channels", "/Webhook")));
+  const fullCandidates = [...allCandidates, ...subTypeCandidates];
+
+  outer: for (const url of fullCandidates) {
     for (const body of bodyShapes) {
       for (const method of ["POST", "PUT"] as const) {
         const res = await fetch(url, {
@@ -130,7 +151,8 @@ export async function POST(req: Request) {
           body: JSON.stringify(body),
         });
         const text = await res.text();
-        channelAttempts.push({ url, method, status: res.status, body: text.slice(0, 250) });
+        const allow = res.headers.get("allow") ?? res.headers.get("Allow") ?? undefined;
+        channelAttempts.push({ url, method, status: res.status, body: text.slice(0, 250), allow });
         if (!res.ok) continue;
         try {
           const parsed = JSON.parse(text) as { channelId?: string; id?: string };

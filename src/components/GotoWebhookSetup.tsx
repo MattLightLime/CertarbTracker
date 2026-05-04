@@ -25,7 +25,7 @@ interface RegisterResult {
   user_count?: number;
   successful_subscriptions?: number;
   subscriptions?: Array<{ userKey: string; status: number; ok: boolean; body: string }>;
-  attempts?: Array<{ url: string; method: string; status: number; body: string }>;
+  attempts?: Array<{ url: string; method: string; status: number; body: string; allow?: string }>;
   error?: string;
 }
 
