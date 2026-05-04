@@ -75,49 +75,83 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
   let errors = 0;
 
   for (const call of calls) {
-    const externalId = String(call.id ?? "");
+    const externalId = String(call.legId ?? call.id ?? "");
     if (!externalId) continue;
 
-    const callerRaw = call.callerNumber ?? null;
-    const calledRaw = call.calledNumber ?? null;
-    const caller = normalizePhone(callerRaw);
-    const called = normalizePhone(calledRaw);
+    const direction = (call.direction ?? "inbound").toLowerCase().includes("out") ? "outbound" : "inbound";
+
+    // call-history/v1 perspective: `caller` is always the local extension,
+    // `callee` is always the other party. So the EXTERNAL number is `callee.number`
+    // for both INBOUND (someone calling Matt) and OUTBOUND (Matt calling out).
+    // Older v2 fields kept as fallback.
+    const externalRaw =
+      call.callee?.number ?? (direction === "inbound" ? call.callerNumber : call.calledNumber) ?? null;
+    const localRaw =
+      call.caller?.number ?? (direction === "inbound" ? call.calledNumber : call.callerNumber) ?? null;
+    const externalNorm = normalizePhone(externalRaw);
+    const localNorm = normalizePhone(localRaw);
+
+    // The line/DID that received the call. For attribution, match this against
+    // lead_sources.goto_number.
+    const ownerPhoneNorm = normalizePhone(call.ownerPhoneNumber ?? null);
+
     const participants = flattenParticipants(call.participants);
 
-    // Resolve source: 1) Participants label, 2) called-number direct match.
+    // Resolve source: 1) Participants label (legacy), 2) ownerPhoneNumber match,
+    // 3) the local extension (caller.number), 4) the called number fallback.
     let sourceSlug = gotoLabelToSourceSlug(participants);
-    let isInternal = sourceSlug === null && participants !== null && participantsLooksInternal(participants);
-    if (!sourceSlug && called) {
-      const direct = (sources ?? []).find((s) => s.goto_number === called);
-      if (direct) sourceSlug = direct.slug;
+    const isInternal =
+      sourceSlug === null && participants !== null && participantsLooksInternal(participants);
+    if (!sourceSlug) {
+      const candidates = [ownerPhoneNorm, localNorm].filter((n): n is string => !!n);
+      for (const n of candidates) {
+        const direct = (sources ?? []).find((s) => s.goto_number && normalizePhone(s.goto_number) === n);
+        if (direct) {
+          sourceSlug = direct.slug;
+          break;
+        }
+      }
     }
-
-    // Skip internal traffic entirely.
     if (isInternal) continue;
-
     const sourceId = sourceSlug ? slugToId.get(sourceSlug) ?? null : null;
 
     const callDate = call.startTime ?? new Date().toISOString();
-    const duration = typeof call.duration === "number" ? call.duration : null;
-    const direction = (call.direction ?? "inbound").toLowerCase().includes("out") ? "outbound" : "inbound";
+    // GoTo's duration is in MILLISECONDS — convert to seconds.
+    const durationMs = typeof call.duration === "number" ? call.duration : null;
+    const durationSec = durationMs !== null ? Math.round(durationMs / 1000) : null;
+
+    const callResult = (() => {
+      if (call.answerTime) return "answered";
+      if (call.result) return normalizeResult(call.result, durationSec);
+      return durationSec && durationSec > 0 ? "answered" : "missed";
+    })();
+
+    // External party's name: prefer callee.name (often empty), fall back to
+    // caller.name only for OUTBOUND (where caller IS the local user, useless),
+    // or callerName (older shape).
+    const externalName =
+      call.callee?.name ??
+      (direction === "inbound" ? null : call.caller?.name) ??
+      call.callerName ??
+      null;
 
     const { error: crErr } = await supabase.from("call_records").upsert(
       {
         source_system: "goto",
         external_id: externalId,
-        caller_phone_raw: callerRaw,
-        caller_phone_normalized: caller,
-        called_number: called,
-        called_number_label: extractLabel(participants, called),
+        caller_phone_raw: externalRaw,
+        caller_phone_normalized: externalNorm,
+        called_number: localNorm ?? ownerPhoneNorm,
+        called_number_label: extractLabel(participants, localNorm) ?? call.caller?.name ?? null,
         call_date: callDate,
-        duration_sec: duration,
+        duration_sec: durationSec,
         direction,
-        call_result: normalizeResult(call.result, duration),
+        call_result: callResult,
         recording_url: call.recordingUrl ?? null,
-        tracking_number: called,
+        tracking_number: ownerPhoneNorm ?? localNorm,
         lead_source_id: sourceId,
         participants,
-        caller_name: call.callerName ?? null,
+        caller_name: externalName,
         caller_city: call.callerCity ?? null,
         caller_state: call.callerState ?? null,
       },
@@ -129,19 +163,18 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     }
     callsUpserted += 1;
 
-    if (direction === "inbound" && caller) {
-      const callerName = call.callerName ?? "";
-      const [first, ...rest] = callerName.trim().split(/\s+/);
+    if (direction === "inbound" && externalNorm) {
+      const [first, ...rest] = (externalName ?? "").trim().split(/\s+/);
       const last = rest.join(" ") || null;
 
       const { error: leadErr } = await supabase.from("leads").upsert(
         {
           first_name: first || null,
           last_name: last,
-          phone_normalized: caller,
-          phone_raw: callerRaw,
+          phone_normalized: externalNorm,
+          phone_raw: externalRaw,
           lead_source_id: sourceId,
-          source_raw: participants,
+          source_raw: participants ?? ownerPhoneNorm ?? null,
           market: deriveMarket(call),
           status: "new",
           lead_date: callDate,
@@ -150,7 +183,7 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
           raw_data: call as unknown as Record<string, unknown>,
           city: call.callerCity ?? null,
           state: call.callerState ?? null,
-          call_duration_sec: duration,
+          call_duration_sec: durationSec,
         },
         { onConflict: "ingestion_source,external_id" },
       );

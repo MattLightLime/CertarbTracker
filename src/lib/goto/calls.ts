@@ -15,12 +15,37 @@ import type { GotoTokens } from "./auth";
 
 const API = "https://api.goto.com";
 
+/**
+ * GoTo call-history/v1/calls response shape (per actual API output, 2026):
+ *
+ *   legId             — unique per call leg (use as external_id)
+ *   originatorId      — usually equal to legId for the originating leg
+ *   caller            — { name, number }: the LOCAL extension's view (Matt's 010004)
+ *   callee            — { name, number }: the OTHER party
+ *   direction         — "INBOUND" | "OUTBOUND" (uppercase)
+ *   startTime         — ISO-8601
+ *   answerTime        — ISO-8601, omitted for unanswered
+ *   duration          — milliseconds(!)
+ *   hangupCause       — numeric SIP cause code
+ *   ownerPhoneNumber  — DID/line that owns this leg (used for source attribution)
+ *
+ * For INBOUND calls, `callee.number` is the EXTERNAL caller's number — that's
+ * what we record as the lead's phone. `caller.number` is the local extension.
+ */
 export interface RawGotoCall {
-  id: string;
-  startTime: string;
+  legId?: string;
+  id?: string; // older API shape
+  originatorId?: string;
+  startTime?: string;
   endTime?: string;
+  answerTime?: string;
   duration?: number;
   direction?: string;
+  caller?: { name?: string; number?: string };
+  callee?: { name?: string; number?: string };
+  ownerPhoneNumber?: string;
+  hangupCause?: number;
+  // Older v2 fields kept for backwards compat with future variations:
   callerNumber?: string;
   callerName?: string;
   callerCity?: string;
