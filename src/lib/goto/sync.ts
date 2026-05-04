@@ -80,39 +80,51 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
 
     const direction = (call.direction ?? "inbound").toLowerCase().includes("out") ? "outbound" : "inbound";
 
-    // call-history/v1 perspective: `caller` is always the local extension,
-    // `callee` is always the other party. So the EXTERNAL number is `callee.number`
-    // for both INBOUND (someone calling Matt) and OUTBOUND (Matt calling out).
-    // Older v2 fields kept as fallback.
-    const externalRaw =
-      call.callee?.number ?? (direction === "inbound" ? call.callerNumber : call.calledNumber) ?? null;
-    const localRaw =
-      call.caller?.number ?? (direction === "inbound" ? call.calledNumber : call.callerNumber) ?? null;
-    const externalNorm = normalizePhone(externalRaw);
-    const localNorm = normalizePhone(localRaw);
-
-    // The line/DID that received the call. For attribution, match this against
-    // lead_sources.goto_number.
+    // Normalize all three "number" fields up front. For INBOUND calls in
+    // GoTo's call-history/v1, `caller` is the LOCAL extension and `callee`
+    // is the OTHER end; for OUTBOUND it's the reverse. `ownerPhoneNumber`
+    // is the DID/line that owns this leg.
+    const callerRaw = call.caller?.number ?? null;
+    const calleeRaw = call.callee?.number ?? null;
+    const callerNorm = normalizePhone(callerRaw);
+    const calleeNorm = normalizePhone(calleeRaw);
     const ownerPhoneNorm = normalizePhone(call.ownerPhoneNumber ?? null);
 
-    const participants = flattenParticipants(call.participants);
-
-    // Resolve source: 1) Participants label (legacy), 2) ownerPhoneNumber match,
-    // 3) the local extension (caller.number), 4) the called number fallback.
-    let sourceSlug = gotoLabelToSourceSlug(participants);
-    const isInternal =
-      sourceSlug === null && participants !== null && participantsLooksInternal(participants);
-    if (!sourceSlug) {
-      const candidates = [ownerPhoneNorm, localNorm].filter((n): n is string => !!n);
-      for (const n of candidates) {
-        const direct = (sources ?? []).find((s) => s.goto_number && normalizePhone(s.goto_number) === n);
-        if (direct) {
-          sourceSlug = direct.slug;
-          break;
-        }
+    // Find the configured tracking number this call hit, if any. We check
+    // every number on the call against `lead_sources.goto_number` —
+    // whichever matches IS the marketing channel for this call.
+    let trackingMatch: { slug: string; trackingNorm: string } | null = null;
+    for (const s of sources ?? []) {
+      if (!s.goto_number) continue;
+      const sn = normalizePhone(s.goto_number);
+      if (!sn) continue;
+      if (sn === callerNorm || sn === calleeNorm || sn === ownerPhoneNorm) {
+        trackingMatch = { slug: s.slug, trackingNorm: sn };
+        break;
       }
     }
+
+    // Customer's phone = the first non-internal-extension, non-tracking
+    // 10-digit number on the call. Skip internal extensions (they don't
+    // normalize to 10 digits) and the tracking number itself.
+    const candidates: Array<{ raw: string | null; norm: string | null }> = [
+      { raw: calleeRaw, norm: calleeNorm },
+      { raw: callerRaw, norm: callerNorm },
+      { raw: call.ownerPhoneNumber ?? null, norm: ownerPhoneNorm },
+    ];
+    const customer = candidates.find(
+      (c) => c.norm && c.norm !== trackingMatch?.trackingNorm,
+    );
+    const externalRaw = customer?.raw ?? null;
+    const externalNorm = customer?.norm ?? null;
+
+    const participants = flattenParticipants(call.participants);
+    const isInternal =
+      participants !== null && participantsLooksInternal(participants);
     if (isInternal) continue;
+
+    // Source attribution: only set if we matched a configured tracking number.
+    let sourceSlug: string | null = trackingMatch?.slug ?? gotoLabelToSourceSlug(participants);
     const sourceId = sourceSlug ? slugToId.get(sourceSlug) ?? null : null;
 
     const callDate = call.startTime ?? new Date().toISOString();
@@ -135,20 +147,22 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
       call.callerName ??
       null;
 
+    const trackingNumberRecorded = trackingMatch?.trackingNorm ?? ownerPhoneNorm ?? null;
+
     const { error: crErr } = await supabase.from("call_records").upsert(
       {
         source_system: "goto",
         external_id: externalId,
         caller_phone_raw: externalRaw,
         caller_phone_normalized: externalNorm,
-        called_number: localNorm ?? ownerPhoneNorm,
-        called_number_label: extractLabel(participants, localNorm) ?? call.caller?.name ?? null,
+        called_number: trackingNumberRecorded,
+        called_number_label: trackingMatch?.slug ?? extractLabel(participants, trackingNumberRecorded) ?? null,
         call_date: callDate,
         duration_sec: durationSec,
         direction,
         call_result: callResult,
         recording_url: call.recordingUrl ?? null,
-        tracking_number: ownerPhoneNorm ?? localNorm,
+        tracking_number: trackingNumberRecorded,
         lead_source_id: sourceId,
         participants,
         caller_name: externalName,
@@ -163,7 +177,11 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     }
     callsUpserted += 1;
 
-    if (direction === "inbound" && externalNorm) {
+    // Lead creation: only persist leads for calls that hit a configured
+    // tracking number. Calls that didn't (staff-to-staff, vendor calls,
+    // unattributed inbound) get logged as call_records but skip the leads
+    // table — otherwise we pollute attribution with non-marketing traffic.
+    if (direction === "inbound" && externalNorm && trackingMatch) {
       const [first, ...rest] = (externalName ?? "").trim().split(/\s+/);
       const last = rest.join(" ") || null;
 
