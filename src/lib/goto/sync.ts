@@ -70,26 +70,56 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     .select("id, slug, callrail_number, goto_number, goto_label");
   const slugToId = new Map((sources ?? []).map((s) => [s.slug, s.id as string]));
 
+  // Pre-process: filter to inbound (customer-calling-us) only, and pre-compute
+  // first-time-caller using existing call_records + chronological order in
+  // this batch. This way we mark the FIRST occurrence of each phone as
+  // first_time_caller=true and subsequent calls as false, even within a
+  // single sync run.
+  const inboundCustomerCalls = calls.filter((call) => {
+    const rawDirection = (call.direction ?? "").toUpperCase();
+    return rawDirection.includes("OUT"); // customer→staff in GoTo terminology
+  });
+
+  // Sort chronologically — earliest first — so first-time detection is correct.
+  inboundCustomerCalls.sort((a, b) => {
+    const aT = a.startTime ? new Date(a.startTime).getTime() : 0;
+    const bT = b.startTime ? new Date(b.startTime).getTime() : 0;
+    return aT - bT;
+  });
+
+  // Look up which phones already have a call_record in the DB (from earlier syncs).
+  const phonesInBatch = new Set<string>();
+  for (const c of inboundCustomerCalls) {
+    const p = normalizePhone(c.caller?.number ?? null);
+    if (p) phonesInBatch.add(p);
+  }
+  const knownPhones = new Set<string>();
+  if (phonesInBatch.size > 0) {
+    const phoneList = [...phonesInBatch];
+    // Chunk to stay under .in() URL length limits.
+    for (let i = 0; i < phoneList.length; i += 200) {
+      const chunk = phoneList.slice(i, i + 200);
+      const { data } = await supabase
+        .from("call_records")
+        .select("caller_phone_normalized")
+        .in("caller_phone_normalized", chunk)
+        .eq("direction", "inbound");
+      for (const r of data ?? []) {
+        if (r.caller_phone_normalized) knownPhones.add(r.caller_phone_normalized);
+      }
+    }
+  }
+  const seenInBatch = new Set<string>();
+
   let callsUpserted = 0;
   let leadsUpserted = 0;
   let errors = 0;
 
-  for (const call of calls) {
+  for (const call of inboundCustomerCalls) {
     const externalId = String(call.legId ?? call.id ?? "");
     if (!externalId) continue;
 
-    // GoTo's "direction" semantics, confirmed by inspecting actual data:
-    //   "OUTBOUND" leg = call going OUT of GoTo's network toward the user's
-    //                    phone — i.e., a customer is calling US. caller is
-    //                    the customer (with carrier-supplied CNAM like
-    //                    "MIDVALE UT"), callee is the staff extension.
-    //   "INBOUND"  leg = call coming INTO GoTo from the user's phone — i.e.,
-    //                    staff is dialing OUT. caller is the staff name,
-    //                    callee is whoever they're calling.
-    // For lead attribution we only care about OUTBOUND legs.
-    const rawDirection = (call.direction ?? "").toUpperCase();
-    const isCustomerCall = rawDirection.includes("OUT"); // customer→staff
-    const directionStored: "inbound" | "outbound" = isCustomerCall ? "inbound" : "outbound";
+    const directionStored: "inbound" | "outbound" = "inbound";
 
     const callerRaw = call.caller?.number ?? null;
     const calleeRaw = call.callee?.number ?? null;
@@ -97,11 +127,10 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     const calleeNorm = normalizePhone(calleeRaw);
     const ownerPhoneNorm = normalizePhone(call.ownerPhoneNumber ?? null);
 
-    // For customer calls: customer phone is in caller.number.
-    // For staff outbound: customer phone (if any) is in callee.number — but
-    // we don't create leads for those, just record the call.
-    const externalRaw = isCustomerCall ? callerRaw : calleeRaw;
-    const externalNorm = isCustomerCall ? callerNorm : calleeNorm;
+    // Customer is in caller, staff is in callee for these legs.
+    const externalRaw = callerRaw;
+    const externalNorm = callerNorm;
+    const isCustomerCall = true;
 
     // Source attribution: try to find a configured tracking number on the
     // call. For customer calls, the tracking number lives in callee or
@@ -143,6 +172,21 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
 
     const trackingNumberRecorded = trackingMatch?.trackingNorm ?? ownerPhoneNorm ?? null;
 
+    // Who answered: callee.name is the staff member's display name; calleeRaw
+    // is their extension number (e.g. "010004"). Only set if duration > 0
+    // (i.e., the call was actually answered).
+    const wasAnswered = callResult === "answered" || (durationSec ?? 0) > 0;
+    const answeredByName = wasAnswered ? call.callee?.name ?? null : null;
+    const answeredByExtension = wasAnswered ? calleeRaw : null;
+
+    // First-time caller: this phone has no prior call_records AND we haven't
+    // seen it earlier in this batch.
+    let isFirstTime: boolean | null = null;
+    if (externalNorm) {
+      isFirstTime = !knownPhones.has(externalNorm) && !seenInBatch.has(externalNorm);
+      seenInBatch.add(externalNorm);
+    }
+
     const { error: crErr } = await supabase.from("call_records").upsert(
       {
         source_system: "goto",
@@ -162,6 +206,9 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
         caller_name: externalName,
         caller_city: call.callerCity ?? null,
         caller_state: call.callerState ?? null,
+        answered_by_name: answeredByName,
+        answered_by_extension: answeredByExtension,
+        is_first_time_caller: isFirstTime,
       },
       { onConflict: "source_system,external_id" },
     );

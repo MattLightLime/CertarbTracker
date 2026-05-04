@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils/cn";
 
 const NAV: { href: string; label: string }[] = [
   { href: "/dashboard", label: "Dashboard" },
+  { href: "/dashboard/calls", label: "Inbound Calls" },
   { href: "/dashboard/leads", label: "All Leads" },
   { href: "/dashboard/attribution", label: "Jobber Attribution" },
   { href: "/dashboard/review", label: "Review Queue" },
