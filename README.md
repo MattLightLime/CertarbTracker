@@ -81,6 +81,45 @@ Open http://localhost:3000 — you should land on `/login`, sign in, then on `/d
 4. Resolve items in **Review queue**.
 5. Dashboard KPIs reflect totals.
 
+## GoTo Connect call sync (Phase 3)
+
+Inbound calls are pulled from GoTo's [Call Reports v2 API](https://developer.goto.com/Call-Reports-v2/),
+mapped to a lead source via the Participants field, and upserted into `call_records` + `leads`.
+Manual sync at `/dashboard/import`; auto-sync every 6 hours via `vercel.json`.
+
+### One-time OAuth setup
+
+1. **Create an OAuth client.** Go to https://developer.goto.com/Console and create a new app.
+   - Scopes needed: `call-history.v1.notifications.manage` (for live events) or just the
+     read scope for Call Reports — see the dev console for the exact name.
+   - Redirect URI: anything you can intercept. `http://localhost:3000/oauth/callback` is fine.
+   - Save the **Client ID** and **Client Secret**.
+2. **Get an authorization code.** Open this URL in a browser (replace placeholders):
+   ```
+   https://authentication.logmeininc.com/oauth/authorize?client_id=<CLIENT_ID>&response_type=code&redirect_uri=<URI>
+   ```
+   Approve the request. The browser is redirected to your callback URL with `?code=<auth_code>`.
+3. **Exchange the code for tokens.** From a terminal:
+   ```bash
+   curl -u "<CLIENT_ID>:<CLIENT_SECRET>" \
+     -d "grant_type=authorization_code&code=<AUTH_CODE>&redirect_uri=<URI>" \
+     https://authentication.logmeininc.com/oauth/token
+   ```
+   The response includes `refresh_token` (long-lived) and `principal` (the account key).
+4. **Set env vars in Vercel:**
+   - `GOTO_CLIENT_ID`, `GOTO_CLIENT_SECRET`
+   - `GOTO_ACCOUNT_KEY` = the `principal` value (or the explicit account key from your GoTo admin)
+   - `GOTO_REFRESH_TOKEN` = the `refresh_token` from step 3
+
+The refresh token rotates on every refresh — the app persists the new value to `data_sync_log`
+on each cron tick, so you only need to set the initial value once.
+
+### Source attribution from Participants
+
+GoTo's "Participants" field on each call carries a label (e.g. `TM HURRICANE YARD SIGNS`).
+Edit [`src/lib/utils/goto-labels.ts`](src/lib/utils/goto-labels.ts) to map your labels to
+`lead_sources.slug` values. Calls labeled `TCATS HQ` or similar internal markers are skipped.
+
 ## Webhook URLs
 
 After deploying to Vercel, configure:

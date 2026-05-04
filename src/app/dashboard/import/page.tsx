@@ -1,5 +1,6 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
+import { GotoSyncButton } from "@/components/GotoSyncButton";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,18 @@ export default async function ImportPage() {
           The kind (quotes / jobs / invoices) is auto-detected from the header row, or you can pick it
           explicitly. Re-uploading the same export is safe — rows upsert on the natural key.
         </p>
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Pulls inbound call records since the last successful sync (or 6h, capped at 7 days),
+          maps the Participants label to a lead source, and creates leads + call records.
+          Runs automatically every 6 hours via cron; this button forces a manual pull.
+          Requires <code>GOTO_CLIENT_ID</code>, <code>GOTO_CLIENT_SECRET</code>,{" "}
+          <code>GOTO_ACCOUNT_KEY</code>, and <code>GOTO_REFRESH_TOKEN</code> env vars.
+        </p>
+        <GotoSyncButton />
       </section>
 
       <section>
