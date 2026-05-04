@@ -88,20 +88,36 @@ export async function POST(req: Request) {
     "certarb-web-tracking.vercel.app";
   const webhookUrl = `${proto}://${host}/api/webhooks/goto`;
 
-  // Step 1: create a notification channel. Try several URLs and several
-  // body shapes, since GoTo's API has been re-organized multiple times.
+  // We need at least one user to anchor scoped subscription paths.
+  const userKeys = await listGotoUserKeys(tokens, accountKey);
+  const firstUserKey = userKeys[0] ?? "";
+
+  // Path A: try to create an account/user-scoped notification channel.
+  // Path B: skip channels entirely and POST a direct subscription with
+  //         the webhookUrl embedded — older API style.
+  // Try A first; fall back to B if all A attempts fail.
   const bodyShapes = [
     { channelType: "Webhook", channelData: { webhookUrl } },
     { channelType: "Webhook", webhookChannelData: { webhookUrl } },
     { type: "Webhook", url: webhookUrl },
     { webhookUrl },
+    { name: "Certarb Lead Tracker", channelType: "Webhook", channelData: { webhookUrl } },
   ];
+
+  const allCandidates = [
+    ...CHANNEL_CREATE_CANDIDATES,
+    `https://api.goto.com/notification-channel/v1/users/${firstUserKey}/channels`,
+    `https://api.goto.com/notification-channel/v1/accounts/${accountKey}/channels`,
+    `https://api.goto.com/notification-channel/v1/me/channels`,
+    `https://api.goto.com/call-events/v1/notifications/${firstUserKey}/channels`,
+  ].filter(Boolean);
 
   const channelAttempts: Array<{ url: string; method: string; status: number; body: string }> = [];
   let channelId: string | null = null;
   let workingChannelUrl: string | null = null;
+  let directSubscriptionMode = false;
 
-  outer: for (const url of CHANNEL_CREATE_CANDIDATES) {
+  outer: for (const url of allCandidates) {
     for (const body of bodyShapes) {
       for (const method of ["POST", "PUT"] as const) {
         const res = await fetch(url, {
@@ -131,20 +147,122 @@ export async function POST(req: Request) {
     }
   }
 
+  // Fallback: direct subscription with webhookUrl in body — no separate channel.
   if (!channelId) {
+    const directCandidates = (uk: string) => [
+      {
+        url: `https://api.goto.com/call-events/v1/notifications/${uk}`,
+        body: { webhookUrl, events: ["call.started", "call.ended", "call.answered"] },
+      },
+      {
+        url: `https://api.goto.com/call-events/v1/notifications/${uk}/calls`,
+        body: { webhookUrl },
+      },
+      {
+        url: `https://api.goto.com/call-history/v1/notifications/${uk}`,
+        body: { webhookUrl },
+      },
+      {
+        url: `https://api.goto.com/call-events/v1/users/${uk}/notifications`,
+        body: { webhookUrl },
+      },
+    ];
+
+    let directHits = 0;
+    for (const uk of userKeys.slice(0, 1)) {
+      for (const c of directCandidates(uk)) {
+        const res = await fetch(c.url, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tokens.access_token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(c.body),
+        });
+        const text = await res.text();
+        channelAttempts.push({
+          url: c.url,
+          method: "POST (direct)",
+          status: res.status,
+          body: text.slice(0, 250),
+        });
+        if (res.ok) {
+          directSubscriptionMode = true;
+          workingChannelUrl = c.url;
+          directHits += 1;
+          break;
+        }
+      }
+      if (directSubscriptionMode) break;
+    }
+  }
+
+  if (!channelId && !directSubscriptionMode) {
     return NextResponse.json(
       {
         ok: false,
         step: "create_channel",
         webhookUrl,
-        attempts: channelAttempts.slice(0, 30),
+        message:
+          "Neither channel creation nor direct subscription succeeded. GoTo's notification API may require a different OAuth client type (admin) or scope. See attempts.",
+        attempts: channelAttempts.slice(0, 80),
       },
       { status: 500 },
     );
   }
 
+  // If we landed in direct-subscription mode, treat workingChannelUrl as the
+  // discovered subscription path and skip the per-user subscription loop below
+  // (we already subscribed user 0; fan out to the rest).
+  if (directSubscriptionMode && workingChannelUrl) {
+    const subResults: Array<{ userKey: string; status: number; ok: boolean; body: string }> = [];
+    // Replace user-key placeholder for each user.
+    const baseUrl = workingChannelUrl;
+    const placeholderKey = userKeys[0];
+    for (const uk of userKeys) {
+      const url = baseUrl.replace(placeholderKey, uk);
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokens.access_token}`,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ webhookUrl }),
+      });
+      const text = await res.text();
+      subResults.push({ userKey: uk, status: res.status, ok: res.ok, body: text.slice(0, 200) });
+    }
+    const successful = subResults.filter((r) => r.ok).length;
+
+    await supabase.from("data_sync_log").insert({
+      sync_type: "goto_webhook_channel",
+      source_table: "_webhook",
+      status: successful > 0 ? "completed" : "partial",
+      error_details: {
+        mode: "direct_subscription",
+        webhookUrl,
+        subscriptionUrl: workingChannelUrl,
+        userKeys,
+        subscriptions: subResults,
+        successful_subscriptions: successful,
+      },
+      completed_at: new Date().toISOString(),
+    });
+
+    return NextResponse.json({
+      ok: true,
+      mode: "direct_subscription",
+      channelUrl: workingChannelUrl,
+      webhookUrl,
+      user_count: userKeys.length,
+      successful_subscriptions: successful,
+      subscriptions: subResults,
+    });
+  }
+
   // Step 2: subscribe each user's call events to this channel.
-  const userKeys = await listGotoUserKeys(tokens, accountKey);
   const subscriptions: Array<{ userKey: string; status: number; ok: boolean; body: string }> = [];
 
   // Try a few candidate subscription endpoints. The first that returns 2xx wins.
