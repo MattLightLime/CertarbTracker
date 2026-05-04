@@ -43,36 +43,60 @@ export interface GotoTokens {
  * back to data_sync_log.
  */
 export async function getGotoAccessToken(supabase: SupabaseClient): Promise<GotoTokens> {
-  const clientId = process.env.GOTO_CLIENT_ID;
-  const clientSecret = process.env.GOTO_CLIENT_SECRET;
+  // Trim env vars defensively — Vercel paste-in often picks up trailing
+  // newlines or surrounding whitespace.
+  const clientId = process.env.GOTO_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOTO_CLIENT_SECRET?.trim();
   if (!clientId || !clientSecret) {
     throw new Error("GOTO_CLIENT_ID / GOTO_CLIENT_SECRET not set");
   }
 
-  const refreshToken = await getCurrentRefreshToken(supabase);
+  const refreshToken = (await getCurrentRefreshToken(supabase))?.trim();
   if (!refreshToken) {
     throw new Error(
       "No GoTo refresh token available. Set GOTO_REFRESH_TOKEN in env after the one-time OAuth dance.",
     );
   }
 
+  // Try logmeininc.com first (legacy, known good), fall back to identity.goto.com
+  // (newer apps registered in the modern dev console). Both accept the same body.
+  const ENDPOINTS = [
+    "https://authentication.logmeininc.com/oauth/token",
+    "https://identity.goto.com/oauth/token",
+  ];
   const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const res = await fetch(TOKEN_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${basic}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body: new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    }),
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
   });
 
-  const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`GoTo token refresh failed (${res.status}): ${text.slice(0, 500)}`);
+  let lastErr = "";
+  let res: Response | null = null;
+  let text = "";
+  for (const url of ENDPOINTS) {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basic}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body,
+    });
+    text = await res.text();
+    if (res.ok) break;
+    lastErr = `${url} -> ${res.status} ${text.slice(0, 200)}`;
+  }
+  if (!res || !res.ok) {
+    // Surface a diagnostic about the credential shape (without leaking the secret).
+    const idHint = `${clientId.slice(0, 4)}…${clientId.slice(-4)} (len ${clientId.length})`;
+    const secretHint = `len ${clientSecret.length}`;
+    const tokenHint = `len ${refreshToken.length}`;
+    throw new Error(
+      `GoTo token refresh failed: ${lastErr}. ` +
+        `client_id=${idHint}, secret=${secretHint}, refresh=${tokenHint}. ` +
+        `Verify env vars have no surrounding whitespace/quotes.`,
+    );
   }
 
   const data = JSON.parse(text) as {
