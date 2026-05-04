@@ -78,52 +78,49 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     const externalId = String(call.legId ?? call.id ?? "");
     if (!externalId) continue;
 
-    const direction = (call.direction ?? "inbound").toLowerCase().includes("out") ? "outbound" : "inbound";
+    // GoTo's "direction" semantics, confirmed by inspecting actual data:
+    //   "OUTBOUND" leg = call going OUT of GoTo's network toward the user's
+    //                    phone — i.e., a customer is calling US. caller is
+    //                    the customer (with carrier-supplied CNAM like
+    //                    "MIDVALE UT"), callee is the staff extension.
+    //   "INBOUND"  leg = call coming INTO GoTo from the user's phone — i.e.,
+    //                    staff is dialing OUT. caller is the staff name,
+    //                    callee is whoever they're calling.
+    // For lead attribution we only care about OUTBOUND legs.
+    const rawDirection = (call.direction ?? "").toUpperCase();
+    const isCustomerCall = rawDirection.includes("OUT"); // customer→staff
+    const directionStored: "inbound" | "outbound" = isCustomerCall ? "inbound" : "outbound";
 
-    // Normalize all three "number" fields up front. For INBOUND calls in
-    // GoTo's call-history/v1, `caller` is the LOCAL extension and `callee`
-    // is the OTHER end; for OUTBOUND it's the reverse. `ownerPhoneNumber`
-    // is the DID/line that owns this leg.
     const callerRaw = call.caller?.number ?? null;
     const calleeRaw = call.callee?.number ?? null;
     const callerNorm = normalizePhone(callerRaw);
     const calleeNorm = normalizePhone(calleeRaw);
     const ownerPhoneNorm = normalizePhone(call.ownerPhoneNumber ?? null);
 
-    // Find the configured tracking number this call hit, if any. We check
-    // every number on the call against `lead_sources.goto_number` —
-    // whichever matches IS the marketing channel for this call.
+    // For customer calls: customer phone is in caller.number.
+    // For staff outbound: customer phone (if any) is in callee.number — but
+    // we don't create leads for those, just record the call.
+    const externalRaw = isCustomerCall ? callerRaw : calleeRaw;
+    const externalNorm = isCustomerCall ? callerNorm : calleeNorm;
+
+    // Source attribution: try to find a configured tracking number on the
+    // call. For customer calls, the tracking number lives in callee or
+    // ownerPhoneNumber (the line they dialed). For staff outbound, we can
+    // still match if relevant.
     let trackingMatch: { slug: string; trackingNorm: string } | null = null;
     for (const s of sources ?? []) {
       if (!s.goto_number) continue;
       const sn = normalizePhone(s.goto_number);
       if (!sn) continue;
-      if (sn === callerNorm || sn === calleeNorm || sn === ownerPhoneNorm) {
+      if (sn === calleeNorm || sn === ownerPhoneNorm || sn === callerNorm) {
         trackingMatch = { slug: s.slug, trackingNorm: sn };
         break;
       }
     }
 
-    // Customer's phone = the first non-internal-extension, non-tracking
-    // 10-digit number on the call. Skip internal extensions (they don't
-    // normalize to 10 digits) and the tracking number itself.
-    const candidates: Array<{ raw: string | null; norm: string | null }> = [
-      { raw: calleeRaw, norm: calleeNorm },
-      { raw: callerRaw, norm: callerNorm },
-      { raw: call.ownerPhoneNumber ?? null, norm: ownerPhoneNorm },
-    ];
-    const customer = candidates.find(
-      (c) => c.norm && c.norm !== trackingMatch?.trackingNorm,
-    );
-    const externalRaw = customer?.raw ?? null;
-    const externalNorm = customer?.norm ?? null;
-
     const participants = flattenParticipants(call.participants);
-    const isInternal =
-      participants !== null && participantsLooksInternal(participants);
-    if (isInternal) continue;
+    if (participants !== null && participantsLooksInternal(participants)) continue;
 
-    // Source attribution: only set if we matched a configured tracking number.
     let sourceSlug: string | null = trackingMatch?.slug ?? gotoLabelToSourceSlug(participants);
     const sourceId = sourceSlug ? slugToId.get(sourceSlug) ?? null : null;
 
@@ -138,14 +135,11 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
       return durationSec && durationSec > 0 ? "answered" : "missed";
     })();
 
-    // External party's name: prefer callee.name (often empty), fall back to
-    // caller.name only for OUTBOUND (where caller IS the local user, useless),
-    // or callerName (older shape).
-    const externalName =
-      call.callee?.name ??
-      (direction === "inbound" ? null : call.caller?.name) ??
-      call.callerName ??
-      null;
+    // External party's name: for customer calls, that's caller.name (often
+    // a CNAM like "MIDVALE UT" or a real name).
+    const externalName = isCustomerCall
+      ? (call.caller?.name ?? null)
+      : (call.callee?.name ?? null);
 
     const trackingNumberRecorded = trackingMatch?.trackingNorm ?? ownerPhoneNorm ?? null;
 
@@ -159,7 +153,7 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
         called_number_label: trackingMatch?.slug ?? extractLabel(participants, trackingNumberRecorded) ?? null,
         call_date: callDate,
         duration_sec: durationSec,
-        direction,
+        direction: directionStored,
         call_result: callResult,
         recording_url: call.recordingUrl ?? null,
         tracking_number: trackingNumberRecorded,
@@ -177,11 +171,13 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
     }
     callsUpserted += 1;
 
-    // Lead creation: only persist leads for calls that hit a configured
-    // tracking number. Calls that didn't (staff-to-staff, vendor calls,
-    // unattributed inbound) get logged as call_records but skip the leads
-    // table — otherwise we pollute attribution with non-marketing traffic.
-    if (direction === "inbound" && externalNorm && trackingMatch) {
+    // Lead creation: customer-initiated calls only (GoTo "OUTBOUND" legs)
+    // with a valid 10-digit external phone. Staff outbound dialing doesn't
+    // create leads. We still keep the strict tracking-number requirement
+    // OFF here — many real customer calls route through queues/IVRs that
+    // strip the original DID before we see the leg, so we'd lose them.
+    // Phone matching against Jobber will sort signal from noise.
+    if (isCustomerCall && externalNorm) {
       const [first, ...rest] = (externalName ?? "").trim().split(/\s+/);
       const last = rest.join(" ") || null;
 
