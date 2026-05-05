@@ -302,18 +302,43 @@ export async function POST(req: Request) {
   // The Webhook. prefix tells GoTo to look up the channel as a Webhook
   // type. Without it, GoTo defaults to WebSocket lookup and fails with
   // "Notification Channel must be a WebSocket channel".
-  const subscriptionCandidates = (_uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
+  const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
+    // Call-history subscription — per docs, this activates notifications
+    // toward the Notification Service channel. Earlier attempt missed the
+    // Webhook. prefix on channelId.
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: {
+        channelId: `Webhook.${channelId}`,
+        accountKey,
+        userKey: uk,
+      },
+    },
+    // Same endpoint, no userKey — docs say "If no user key is specified,
+    // the currently logged-in user is used". Subscribe just for the
+    // OAuth user — that user's calls will deliver.
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: {
+        channelId: `Webhook.${channelId}`,
+        accountKey,
+      },
+    },
+    // Same path, no prefix on channelId (in case docs differ for this API).
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, accountKey, userKey: uk },
+    },
+    // Call-events fallback (account-wide events).
     {
       method: "POST",
       url: `https://api.goto.com/call-events/v1/subscriptions`,
       body: {
         channelId: `Webhook.${channelId}`,
-        accountKeys: [
-          {
-            id: accountKey,
-            events: ["STARTING", "ENDING"], // only documented values
-          },
-        ],
+        accountKeys: [{ id: accountKey, events: ["STARTING", "ENDING"] }],
       },
     },
   ];
