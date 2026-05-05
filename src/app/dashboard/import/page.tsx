@@ -62,9 +62,9 @@ export default async function ImportPage() {
         <h2 className="mb-3 text-base font-medium">GoTo Connect call sync</h2>
         <p className="mb-3 text-xs text-muted-foreground">
           Pulls every call in the account — including queue-routed, AI-receptionist, and
-          missed calls. Idempotent on conversationSpaceId, so re-running is safe. Runs every
-          6 hours via cron; the button below forces a manual pull, and the dropdown lets you
-          backfill up to 30 days at once.
+          missed calls. Idempotent on conversationSpaceId, so re-running is safe. Cron fires at{" "}
+          <strong>6am, noon, 6pm, and midnight Central</strong>. The button below forces a
+          manual pull; the dropdown lets you backfill up to 30 days at once.
         </p>
         <GotoSyncButton />
       </section>
@@ -72,11 +72,11 @@ export default async function ImportPage() {
       <section className="rounded-lg border border-border p-6">
         <h2 className="mb-3 text-base font-medium">CallRail call sync</h2>
         <p className="mb-3 text-xs text-muted-foreground">
-          Pulls calls from every configured CallRail account. Each account&apos;s calls are
-          attributed to its mapped lead source (e.g. Home Concepts Magazine → homeconcepts_magazine).
-          Per-tracker overrides via <code>lead_sources.callrail_number</code>. Real-time delivery
-          uses the webhook at <code>/api/webhooks/callrail</code>; this sync is the daily safety
-          net. Backfill up to 90 days.
+          Pulls calls from every configured CallRail account. Each call is attributed via the
+          tracking-number table. Cron fires at{" "}
+          <strong>6:30am, 12:30pm, 6:30pm, and 12:30am Central</strong> (offset 30 min from
+          GoTo to spread load). Real-time delivery on tracking lines with the webhook
+          configured; this sync is the safety net for the rest. Backfill up to 90 days.
         </p>
         <CallRailSyncButton />
       </section>
