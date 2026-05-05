@@ -180,19 +180,36 @@ export function parseCallSummary(s: CallReportSummary): ParsedSummary {
       ? Math.round((new Date(callEnded).getTime() - new Date(s.callCreated).getTime()) / 1000)
       : null;
 
-  // callerOutcome values verified against this account's real data:
-  //   NORMAL           → human picked up (counterintuitively named)
-  //   LEFT_DIAL_PLAN   → caller dropped while in IVR / dial plan (missed)
-  //   MISSED           → explicitly missed
-  //   ABANDONED        → caller hung up while ringing (missed)
-  //   VOICEMAIL        → went to voicemail
-  //   (anything else)  → treat as missed
+  // callerOutcome alone is unreliable — GoTo labels the FINAL event
+  // (e.g. "LEFT_DIAL_PLAN" when the customer eventually hangs up) even when
+  // a human answered earlier in the call. Use participants + duration as
+  // the actual "did someone pick up" signal.
+  //
+  // Logic:
+  //   - VOICEMAIL outcome  → voicemail (definitive)
+  //   - NORMAL outcome     → answered (definitive)
+  //   - has participant + duration >= 15s → answered (connected to someone)
+  //   - otherwise          → missed
+  //
+  // The 15-second threshold filters out IVR-only interactions: an IVR
+  // greeting + caller hangup typically takes <10s. A real conversation,
+  // even a brief one, usually crosses 15s.
   const outcome = s.callerOutcome?.toUpperCase() ?? "";
+  const hasConnectedParticipant = (s.participants ?? []).some(
+    (p) => !!p.number || !!p.recordingId,
+  );
+  const longEnough = (durationSec ?? 0) >= 15;
+
   let callResult: "answered" | "missed" | "voicemail" = "missed";
-  if (outcome === "NORMAL" || outcome === "ANSWERED" || outcome.includes("ANSWERED_BY")) {
-    callResult = "answered";
-  } else if (outcome.includes("VOICEMAIL")) {
+  if (outcome.includes("VOICEMAIL")) {
     callResult = "voicemail";
+  } else if (
+    outcome === "NORMAL" ||
+    outcome === "ANSWERED" ||
+    outcome.includes("ANSWERED_BY") ||
+    (hasConnectedParticipant && longEnough)
+  ) {
+    callResult = "answered";
   } else {
     callResult = "missed";
   }
