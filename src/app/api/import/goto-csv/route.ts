@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import Papa from "papaparse";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
+import { createSupabaseServer } from "@/lib/supabase/server";
 import { parseGotoCsv } from "@/lib/csv/goto-calls";
 import { finishSync, startSync } from "@/lib/sync/log";
 import { normalizePhone } from "@/lib/utils/phone";
+import { importTokenMatches } from "@/lib/auth/import-token";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,8 +17,28 @@ export const maxDuration = 300;
  * Accepts GoTo's "Call Reports → All calls" CSV export. Idempotent on
  * Conversation space id. Inbound rows with a 10-digit caller phone become
  * leads.
+ *
+ * Auth: either a logged-in Supabase session (for the dashboard upload UI) OR
+ * a valid IMPORT_TOKEN (for external triggers like Zapier / Postmark / cron).
  */
 export async function POST(req: Request) {
+  // Token auth path — short-circuits the session check
+  if (!importTokenMatches(req)) {
+    const auth = createSupabaseServer();
+    const {
+      data: { user },
+    } = await auth.auth.getUser();
+    if (!user) {
+      return NextResponse.json(
+        { error: "unauthorized — provide X-Import-Token header or sign in" },
+        { status: 401 },
+      );
+    }
+  }
+  return processGotoCsvUpload(req);
+}
+
+async function processGotoCsvUpload(req: Request) {
   let logId: string | null = null;
   const supabase = createSupabaseAdmin();
 

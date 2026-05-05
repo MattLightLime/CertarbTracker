@@ -120,6 +120,49 @@ GoTo's "Participants" field on each call carries a label (e.g. `TM HURRICANE YAR
 Edit [`src/lib/utils/goto-labels.ts`](src/lib/utils/goto-labels.ts) to map your labels to
 `lead_sources.slug` values. Calls labeled `TCATS HQ` or similar internal markers are skipped.
 
+## Auto-import (GoTo CSV via external trigger)
+
+GoTo's webhook delivery isn't enabled on every account, so the reliable
+real-data path is the daily **Call Reports → All calls** CSV export. To
+automate the upload step, set `IMPORT_TOKEN` in Vercel env vars to any
+random string and configure one of these:
+
+### A. Postmark / Mailgun / SendGrid Inbound Email
+
+1. In your inbound-email service, configure a route that POSTs to
+   `https://YOUR-DOMAIN/api/import/goto-csv?token=<IMPORT_TOKEN>` whenever
+   an email matching your GoTo report subject lands.
+2. Most services forward attachments as multipart `file=` field — exactly
+   what our endpoint expects.
+3. In GoTo Admin, configure a scheduled email export of the Call Reports
+   CSV to that inbound address.
+
+### B. Zapier / Make.com (Gmail filter)
+
+1. Trigger: Gmail "New Email Matching Search" with filter
+   `from:notifications@goto.com subject:"Call report"`.
+2. Action: Webhook POST to
+   `https://YOUR-DOMAIN/api/import/goto-csv?token=<IMPORT_TOKEN>` with
+   the attachment.
+3. Or use the URL-fetch variant: POST to
+   `/api/import/goto-csv-fetch?token=<IMPORT_TOKEN>` with body
+   `{"url": "<google-drive-direct-download>"}`.
+
+### C. cron-job.org with Drive direct-download URL
+
+1. Save your CSV to a Google Drive folder (manually or via Drive's
+   email-to-Drive automation).
+2. cron-job.org → daily POST to
+   `/api/import/goto-csv-fetch?token=<IMPORT_TOKEN>` with the Drive
+   direct-download URL in the body.
+
+### Stale-data alert
+
+`/api/cron/import-monitor` runs daily at noon UTC and logs a warning to
+`data_sync_log` if no GoTo CSV has imported in the past 36 hours. The
+dashboard's Import page surfaces this as a yellow banner so you notice
+when automation breaks.
+
 ## Webhook URLs
 
 After deploying to Vercel, configure:

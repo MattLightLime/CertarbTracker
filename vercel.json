@@ -16,6 +16,10 @@
     {
       "path": "/api/cron/sync-goto",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/cron/import-monitor",
+      "schedule": "0 12 * * *"
     }
   ]
 }
