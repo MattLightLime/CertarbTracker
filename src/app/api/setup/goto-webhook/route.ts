@@ -304,13 +304,14 @@ export async function POST(req: Request) {
   // "Notification Channel must be a WebSocket channel".
   const subscriptionCandidates = (_uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
     {
+      method: "POST",
       url: `https://api.goto.com/call-events/v1/subscriptions`,
       body: {
         channelId: `Webhook.${channelId}`,
         accountKeys: [
           {
             id: accountKey,
-            events: ["STARTING", "ANSWERED", "ENDING", "ENDED", "TRANSFERRED", "HOLDING"],
+            events: ["STARTING", "ENDING"], // only documented values
           },
         ],
       },
@@ -347,7 +348,7 @@ export async function POST(req: Request) {
           userKey: firstUk,
           status: res.status,
           ok: !!isRealSuccess,
-          body: `${method} ${c.url.replace("https://api.goto.com", "")} → ${body.slice(0, 200)}`,
+          body: `${method} ${c.url.replace("https://api.goto.com", "")} → ${body.slice(0, 800)}`,
         });
         if (isRealSuccess) {
           workingSubscriptionUrl = c.url;
