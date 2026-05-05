@@ -15,11 +15,11 @@
     },
     {
       "path": "/api/cron/sync-goto",
-      "schedule": "0 6 * * *"
+      "schedule": "0 */6 * * *"
     },
     {
       "path": "/api/cron/sync-callrail",
-      "schedule": "30 5 * * *"
+      "schedule": "30 */6 * * *"
     },
     {
       "path": "/api/cron/import-monitor",
