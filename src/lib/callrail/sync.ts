@@ -76,21 +76,28 @@ export async function syncCallRailCalls(
     };
   }
 
-  // Pre-load lead sources. We attribute calls in this priority order:
-  //   1. tracking_phone_number matches a lead_sources.callrail_number
-  //   2. configured source_slug on the account itself (CALLRAIL_API_TOKENS)
-  // This way one account can have multiple tracking numbers each going to
-  // different sources, but most accounts are single-source and just inherit
-  // from the account-level slug.
-  const { data: sources } = await supabase
-    .from("lead_sources")
-    .select("id, slug, callrail_number");
-  const trackingNumToSource = new Map<string, { id: string; slug: string }>();
+  // Attribution priority:
+  //   1. phone in `tracking_numbers` table (1-to-many: many numbers per source)
+  //   2. tracking_phone_number matches lead_sources.callrail_number (legacy)
+  //   3. company_name → config.name → source_slug (env config)
+  //   4. unattributed
+  const [{ data: sources }, { data: trackingNums }] = await Promise.all([
+    supabase.from("lead_sources").select("id, slug, callrail_number"),
+    supabase.from("tracking_numbers").select("phone_normalized, lead_source_id"),
+  ]);
+  const trackingNumToSource = new Map<string, { id: string }>();
+  for (const t of trackingNums ?? []) {
+    if (t.phone_normalized && t.lead_source_id) {
+      trackingNumToSource.set(t.phone_normalized, { id: t.lead_source_id });
+    }
+  }
   const slugToSourceId = new Map<string, string>();
   for (const s of sources ?? []) {
     slugToSourceId.set(s.slug, s.id as string);
     const n = normalizePhone(s.callrail_number ?? null);
-    if (n) trackingNumToSource.set(n, { id: s.id as string, slug: s.slug });
+    if (n && !trackingNumToSource.has(n)) {
+      trackingNumToSource.set(n, { id: s.id as string });
+    }
   }
 
   const startDate = formatDateForApi(since);

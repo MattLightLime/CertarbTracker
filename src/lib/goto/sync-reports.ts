@@ -73,15 +73,30 @@ export async function syncGotoCallReports(
     };
   }
 
-  // Source attribution map
-  const { data: sources } = await supabase
-    .from("lead_sources")
-    .select("id, slug, goto_number");
+  // Source attribution: tracking_numbers table (1-to-many) takes priority,
+  // legacy lead_sources.goto_number column is the fallback.
+  const [{ data: sources }, { data: trackingNums }] = await Promise.all([
+    supabase.from("lead_sources").select("id, slug, goto_number"),
+    supabase.from("tracking_numbers").select("phone_normalized, lead_source_id"),
+  ]);
   const slugToId = new Map((sources ?? []).map((s) => [s.slug, s.id as string]));
+  const idToSlug = new Map<string, string>();
+  for (const s of sources ?? []) idToSlug.set(s.id as string, s.slug);
+
   const trackingNumToSource = new Map<string, { id: string; slug: string }>();
+  for (const t of trackingNums ?? []) {
+    if (t.phone_normalized && t.lead_source_id) {
+      trackingNumToSource.set(t.phone_normalized, {
+        id: t.lead_source_id,
+        slug: idToSlug.get(t.lead_source_id) ?? "",
+      });
+    }
+  }
   for (const s of sources ?? []) {
     const n = normalizePhone(s.goto_number ?? null);
-    if (n) trackingNumToSource.set(n, { id: s.id as string, slug: s.slug });
+    if (n && !trackingNumToSource.has(n)) {
+      trackingNumToSource.set(n, { id: s.id as string, slug: s.slug });
+    }
   }
 
   // Pre-compute parsed summaries; skip ones with no customer phone.
