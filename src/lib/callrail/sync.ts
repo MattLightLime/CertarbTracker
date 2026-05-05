@@ -99,19 +99,23 @@ export async function syncCallRailCalls(
   const allCalls: CallRailCall[] = [];
   const perAccount: SyncCallRailResult["per_account"] = [];
 
-  // Resolve the account-level fallback source_id for each config.
-  const accountFallbackSourceId = new Map<string, string | null>();
+  // Resolve config.name → source_id. config.name can match either a
+  // CallRail Account name OR a Company name within an account.
+  const nameToSourceId = new Map<string, string | null>();
   for (const config of accounts) {
     if (config.source_slug) {
-      accountFallbackSourceId.set(
-        config.name,
+      nameToSourceId.set(
+        config.name.toLowerCase(),
         slugToSourceId.get(config.source_slug) ?? null,
       );
-    } else {
-      accountFallbackSourceId.set(config.name, null);
     }
   }
 
+  // Dedupe: collect every (token, accountId) pair from all configs but pull
+  // calls only ONCE per unique accountId. When 3 tokens all see the same
+  // parent account (because the "3 accounts" are actually 3 Companies under
+  // one CallRail Account), this prevents triple-counting.
+  const accountToToken = new Map<string, string>();
   for (const config of accounts) {
     try {
       const accountList = await listAccounts(config.token);
@@ -119,28 +123,49 @@ export async function syncCallRailCalls(
         perAccount.push({ name: config.name, calls: 0, error: "no accounts visible to token" });
         continue;
       }
-      let totalCalls = 0;
       for (const acct of accountList) {
-        const calls = await listCalls(config.token, acct.id, {
-          startDate,
-          endDate,
-          fields: "campaign,source,medium,keywords,utm_source,utm_medium,utm_campaign,utm_term,utm_content,landing_page_url,referrer,referrer_domain,source_name,agent_email",
-        });
-        for (const c of calls) {
-          c._account = { id: acct.id, name: config.name };
+        if (!accountToToken.has(acct.id)) {
+          accountToToken.set(acct.id, config.token);
         }
-        allCalls.push(...calls);
-        totalCalls += calls.length;
       }
-      perAccount.push({
-        name: config.name,
-        account_id: accountList[0]?.id,
-        calls: totalCalls,
-      });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       perAccount.push({ name: config.name, calls: 0, error: message });
     }
+  }
+
+  // Pull calls once per unique account (no `fields` param — CallRail rejects
+  // some valid-looking values; defaults give us everything we use anyway).
+  for (const [accountId, token] of accountToToken.entries()) {
+    try {
+      const calls = await listCalls(token, accountId, { startDate, endDate });
+      for (const c of calls) {
+        c._account = { id: accountId, name: "callrail" };
+      }
+      allCalls.push(...calls);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      perAccount.push({
+        name: `account:${accountId}`,
+        calls: 0,
+        error: message,
+      });
+    }
+  }
+
+  // Group calls by config name (matched against company_name / company_id)
+  // for the per-account summary in the UI.
+  const callsPerConfig = new Map<string, number>();
+  for (const c of allCalls) {
+    const cn = (c as unknown as { company_name?: string }).company_name?.toLowerCase();
+    if (cn) callsPerConfig.set(cn, (callsPerConfig.get(cn) ?? 0) + 1);
+  }
+  for (const config of accounts) {
+    if (perAccount.find((p) => p.name === config.name)) continue;
+    perAccount.push({
+      name: config.name,
+      calls: callsPerConfig.get(config.name.toLowerCase()) ?? 0,
+    });
   }
 
   // First-time-caller pre-load
@@ -182,16 +207,19 @@ export async function syncCallRailCalls(
     const trackingNorm = normalizePhone(c.tracking_phone_number);
     const businessNorm = normalizePhone(c.business_phone_number);
 
-    // Attribution priority: per-tracker callrail_number match → per-account
-    // source_slug fallback → null (unattributed).
+    // Attribution priority:
+    //   1. tracking_phone_number matches lead_sources.callrail_number
+    //   2. company_name matches a configured config.name (case-insensitive)
+    //   3. unattributed
     let sourceId: string | null = null;
     if (trackingNorm && trackingNumToSource.has(trackingNorm)) {
       sourceId = trackingNumToSource.get(trackingNorm)?.id ?? null;
     } else if (businessNorm && trackingNumToSource.has(businessNorm)) {
       sourceId = trackingNumToSource.get(businessNorm)?.id ?? null;
     }
-    if (!sourceId && c._account) {
-      sourceId = accountFallbackSourceId.get(c._account.name) ?? null;
+    if (!sourceId) {
+      const companyName = (c as unknown as { company_name?: string }).company_name?.toLowerCase();
+      if (companyName) sourceId = nameToSourceId.get(companyName) ?? null;
     }
 
     const isInbound = c.direction === "inbound";
@@ -213,7 +241,10 @@ export async function syncCallRailCalls(
         caller_phone_raw: c.customer_phone_number,
         caller_phone_normalized: callerNorm,
         called_number: trackingNorm,
-        called_number_label: c._account?.name ?? null,
+        called_number_label:
+          (c as unknown as { company_name?: string }).company_name ??
+          c._account?.name ??
+          null,
         call_date: c.start_time,
         duration_sec: c.duration,
         direction: c.direction,
