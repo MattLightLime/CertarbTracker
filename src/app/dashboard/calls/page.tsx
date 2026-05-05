@@ -1,5 +1,6 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
+import { formatDate, formatTime, timezoneAbbreviation } from "@/lib/utils/datetime";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +56,7 @@ export default async function CallsPage({
           <h1 className="text-2xl font-semibold">Inbound Calls</h1>
           <p className="text-sm text-muted-foreground">
             Customer calls pulled from GoTo. {count ?? 0} total in last sync window.
+            Times shown in <strong>{timezoneAbbreviation()}</strong>.
           </p>
         </div>
       </header>
@@ -93,12 +95,11 @@ export default async function CallsPage({
           <tbody>
             {(calls ?? []).map((c) => {
               const src = (c as { lead_sources?: { display_name?: string } | null }).lead_sources;
-              const date = new Date(c.call_date);
               return (
                 <tr key={c.id} className="border-t border-border hover:bg-muted/30">
                   <td className="px-3 py-2 text-xs">
-                    <div>{date.toLocaleDateString()}</div>
-                    <div className="text-muted-foreground">{date.toLocaleTimeString()}</div>
+                    <div>{formatDate(c.call_date)}</div>
+                    <div className="text-muted-foreground">{formatTime(c.call_date)}</div>
                   </td>
                   <td className="px-3 py-2">
                     <div>{c.caller_name || "—"}</div>

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
+import { formatDate } from "@/lib/utils/datetime";
 import { RunMatchingButton } from "@/components/RunMatchingButton";
 
 export const dynamic = "force-dynamic";
@@ -123,7 +124,7 @@ export default async function AttributionPage({
                       : "—"}
                   </td>
                   <td className="px-3 py-2 text-xs text-muted-foreground">
-                    {q.drafted_date ? new Date(q.drafted_date).toLocaleDateString() : "—"}
+                    {q.drafted_date ? formatDate(q.drafted_date) : "—"}
                   </td>
                 </tr>
               );

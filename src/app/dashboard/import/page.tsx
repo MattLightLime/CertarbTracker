@@ -3,6 +3,7 @@ import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
 import { GotoCsvUploadForm } from "@/components/GotoCsvUploadForm";
 import { GotoWebhookSetup } from "@/components/GotoWebhookSetup";
+import { formatDateTime } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
 
@@ -147,7 +148,7 @@ export default async function ImportPage() {
               {(log ?? []).map((l) => (
                 <tr key={l.id} className="border-t border-border">
                   <td className="px-3 py-2 text-xs text-muted-foreground">
-                    {new Date(l.started_at).toLocaleString()}
+                    {formatDateTime(l.started_at)}
                   </td>
                   <td className="px-3 py-2">{l.sync_type}</td>
                   <td className="px-3 py-2">{l.source_table}</td>

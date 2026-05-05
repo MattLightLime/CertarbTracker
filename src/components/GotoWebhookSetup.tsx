@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { formatDateTime } from "@/lib/utils/datetime";
 
 interface Status {
   active: boolean;
@@ -85,7 +86,7 @@ export function GotoWebhookSetup() {
           )}
           {status.registered_at && (
             <div className="text-xs text-muted-foreground">
-              Registered: {new Date(status.registered_at).toLocaleString()}
+              Registered: {formatDateTime(status.registered_at)}
             </div>
           )}
           <button

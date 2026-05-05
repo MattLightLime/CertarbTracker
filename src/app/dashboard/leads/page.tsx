@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
+import { formatDate } from "@/lib/utils/datetime";
 import { LeadsFilterBar } from "@/components/LeadsFilterBar";
 
 export const dynamic = "force-dynamic";
@@ -90,7 +91,7 @@ export default async function LeadsPage({
               return (
                 <tr key={l.id} className="border-t border-border hover:bg-muted/40">
                   <td className="px-3 py-2 text-xs text-muted-foreground">
-                    {new Date(l.lead_date).toLocaleDateString()}
+                    {formatDate(l.lead_date)}
                   </td>
                   <td className="px-3 py-2">
                     <Link href={`/dashboard/leads/${l.id}`} className="hover:underline">

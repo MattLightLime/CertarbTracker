@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { formatPhone } from "@/lib/utils/phone";
+import { formatDate } from "@/lib/utils/datetime";
 
 interface Source {
   slug: string;
@@ -74,7 +75,7 @@ export function ReviewItem({ item, sources }: { item: Item; sources: Source[] })
           {formatPhone(quote?.client_phone_normalized ?? null)} · {quote?.client_email ?? "—"}
         </span>
         <span className="text-xs text-muted-foreground">
-          {quote?.drafted_date ? new Date(quote.drafted_date).toLocaleDateString() : "—"}
+          {quote?.drafted_date ? formatDate(quote.drafted_date) : "—"}
         </span>
         <span className="ml-auto rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-600">
           {item.reason.replace(/_/g, " ")}

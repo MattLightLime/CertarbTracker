@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
+import { formatDateTime } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
 
@@ -35,7 +36,7 @@ export default async function LeadDetailPage({
         </h1>
         <p className="text-sm text-muted-foreground">
           {source?.display_name ?? "unattributed"} ·{" "}
-          {new Date(lead.lead_date).toLocaleString()} · ingested via{" "}
+          {formatDateTime(lead.lead_date)} · ingested via{" "}
           <code>{lead.ingestion_source}</code>
         </p>
       </header>
