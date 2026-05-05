@@ -303,34 +303,47 @@ export async function POST(req: Request) {
   // type. Without it, GoTo defaults to WebSocket lookup and fails with
   // "Notification Channel must be a WebSocket channel".
   const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
-    // Call-history subscription — per docs, this activates notifications
-    // toward the Notification Service channel. Earlier attempt missed the
-    // Webhook. prefix on channelId.
+    // Call-history subscription — per docs creates Notification Service channel
+    // notification. Try userKeys (plural) per docs phrasing "multiple userKey".
     {
       method: "POST",
       url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: {
-        channelId: `Webhook.${channelId}`,
-        accountKey,
-        userKey: uk,
-      },
+      body: { channelId: `Webhook.${channelId}`, accountKey, userKeys: [uk] },
     },
-    // Same endpoint, no userKey — docs say "If no user key is specified,
-    // the currently logged-in user is used". Subscribe just for the
-    // OAuth user — that user's calls will deliver.
     {
       method: "POST",
       url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: {
-        channelId: `Webhook.${channelId}`,
-        accountKey,
-      },
+      body: { channelId, accountKey, userKeys: [uk] },
     },
-    // Same path, no prefix on channelId (in case docs differ for this API).
+    // Plural without explicit users → defaults to logged-in user
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId: `Webhook.${channelId}`, accountKey, userKeys: [] },
+    },
+    // With extensions: [] (docs: "If no extensions parameter is specified, all
+    // the user's extensions will be monitored")
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId: `Webhook.${channelId}`, accountKey, userKey: uk, extensions: [] },
+    },
+    // Original singular userKey (worked once with raw channelId)
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId: `Webhook.${channelId}`, accountKey, userKey: uk },
+    },
     {
       method: "POST",
       url: `https://api.goto.com/call-history/v1/subscriptions`,
       body: { channelId, accountKey, userKey: uk },
+    },
+    // accountKey-only (no user filter)
+    {
+      method: "POST",
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId: `Webhook.${channelId}`, accountKey },
     },
     // Call-events fallback (account-wide events).
     {
