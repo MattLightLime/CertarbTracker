@@ -52,15 +52,26 @@ export async function POST(req: Request) {
   const tracking = normalizePhone(trackingRaw);
   const caller = normalizePhone(callerRaw);
 
-  // Resolve source from the tracking number.
+  // Resolve source from the tracking number. Prefer the tracking_numbers
+  // join table (1-to-many: many phones can map to one source); fall back
+  // to the legacy lead_sources.callrail_number column.
   let lead_source_id: string | null = null;
   if (tracking) {
-    const { data } = await supabase
-      .from("lead_sources")
-      .select("id")
-      .eq("callrail_number", tracking)
+    const { data: tn } = await supabase
+      .from("tracking_numbers")
+      .select("lead_source_id")
+      .eq("phone_normalized", tracking)
       .maybeSingle();
-    lead_source_id = data?.id ?? null;
+    if (tn?.lead_source_id) {
+      lead_source_id = tn.lead_source_id;
+    } else {
+      const { data } = await supabase
+        .from("lead_sources")
+        .select("id")
+        .eq("callrail_number", tracking)
+        .maybeSingle();
+      lead_source_id = data?.id ?? null;
+    }
   }
 
   const callDate =
