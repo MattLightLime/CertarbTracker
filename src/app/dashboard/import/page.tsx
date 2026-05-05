@@ -1,6 +1,7 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
+import { CallRailSyncButton } from "@/components/CallRailSyncButton";
 import { formatDateTime } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +67,18 @@ export default async function ImportPage() {
           backfill up to 30 days at once.
         </p>
         <GotoSyncButton />
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">CallRail call sync</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Pulls calls from every configured CallRail account. Each account&apos;s calls are
+          attributed to its mapped lead source (e.g. Home Concepts Magazine → homeconcepts_magazine).
+          Per-tracker overrides via <code>lead_sources.callrail_number</code>. Real-time delivery
+          uses the webhook at <code>/api/webhooks/callrail</code>; this sync is the daily safety
+          net. Backfill up to 90 days.
+        </p>
+        <CallRailSyncButton />
       </section>
 
       <section>
