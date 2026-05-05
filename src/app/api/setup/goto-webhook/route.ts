@@ -405,7 +405,7 @@ export async function POST(req: Request) {
         userKey: "_verify",
         status: verifyRes.status,
         ok: subscriptionsListedCount > 0,
-        body: `GET /call-events/v1/subscriptions → listed ${subscriptionsListedCount} for channel ${channelId.slice(0, 12)}…`,
+        body: `GET /call-events/v1/subscriptions → listed ${subscriptionsListedCount} for channel ${String(channelId).slice(0, 12)}…`,
       });
     } catch {
       /* swallow */
