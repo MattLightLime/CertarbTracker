@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 
 interface SyncResult {
   ok?: boolean;
+  // New report-API shape:
+  summaries_listed?: number;
+  reports_fetched?: number;
+  // Legacy per-user shape (kept for backwards compat):
   calls_pulled?: number;
   call_records_upserted?: number;
   leads_upserted?: number;
@@ -47,7 +51,8 @@ export function GotoSyncButton() {
         >
           {result.ok ? (
             <>
-              Pulled <strong>{result.calls_pulled ?? 0}</strong> calls ·
+              Listed <strong>{result.summaries_listed ?? result.calls_pulled ?? 0}</strong> calls
+              · fetched {result.reports_fetched ?? 0} new ·
               {" "}upserted {result.call_records_upserted ?? 0} call records,
               {" "}{result.leads_upserted ?? 0} leads
               {result.errors ? ` · ${result.errors} errors` : ""}

@@ -71,11 +71,13 @@ export default async function ImportPage() {
       </section>
 
       <section className="rounded-lg border border-border p-6">
-        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync (API — limited)</h2>
+        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync (account-wide)</h2>
         <p className="mb-3 text-xs text-muted-foreground">
-          Pulls calls via the per-user GoTo API. <strong>Only catches calls answered by an
-          individual user</strong> — queue-routed calls, AI-receptionist calls, and missed-by-everyone
-          calls are not visible in the per-user history. Use the CSV import below for full coverage.
+          Pulls every call in the account via GoTo&apos;s Call Events Report API — including
+          queue-routed calls, AI-receptionist calls, and missed-by-everyone calls. Lists call
+          summaries for the time window, fetches full participant detail for each new
+          conversation, and upserts. Idempotent on conversationSpaceId. Runs every 6 hours via
+          cron; this button forces a manual pull.
         </p>
         <GotoSyncButton />
       </section>
