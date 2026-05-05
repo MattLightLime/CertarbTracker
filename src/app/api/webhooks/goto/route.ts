@@ -25,36 +25,56 @@ export const dynamic = "force-dynamic";
  *   - state / callState (RINGING / ANSWERED / ENDED / etc)
  */
 export async function POST(req: Request) {
-  // Some webhook providers require returning 200 to a verification request.
-  // GoTo's exact verification flow may use a challenge param; pass it back
-  // unmodified if present.
   const url = new URL(req.url);
-  const challenge = url.searchParams.get("challenge");
-  if (challenge) {
-    return new NextResponse(challenge, {
+  const text = await req.text();
+  const supabase = createSupabaseAdmin();
+
+  // ALWAYS log raw POSTs to data_sync_log BEFORE doing anything else, so we
+  // capture every incoming request from GoTo (verification, malformed, etc).
+  // Capture all headers for protocol diagnosis.
+  const headers: Record<string, string> = {};
+  req.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  await supabase.from("data_sync_log").insert({
+    sync_type: "goto_webhook_event",
+    source_table: "call_records",
+    status: "completed",
+    error_details: {
+      _raw_body: text.slice(0, 4000),
+      _headers: headers,
+      _query: Object.fromEntries(url.searchParams),
+      _received_at: new Date().toISOString(),
+    },
+    completed_at: new Date().toISOString(),
+  });
+
+  // Verification challenge — pass back in any of the common formats.
+  const queryChallenge = url.searchParams.get("challenge") ?? url.searchParams.get("validationToken");
+  if (queryChallenge) {
+    return new NextResponse(queryChallenge, {
       status: 200,
       headers: { "Content-Type": "text/plain" },
     });
   }
 
-  const text = await req.text();
+  // Try to parse JSON; if it fails, still respond 200 so GoTo doesn't disable
+  // the channel. We've already logged the raw body.
   let payload: unknown;
   try {
-    payload = JSON.parse(text);
+    payload = text ? JSON.parse(text) : null;
   } catch {
-    return NextResponse.json({ error: "invalid json" }, { status: 400 });
+    return new NextResponse("OK", { status: 200 });
   }
 
-  const supabase = createSupabaseAdmin();
-
-  // Always log raw event for debugging while we shake out the format.
-  await supabase.from("data_sync_log").insert({
-    sync_type: "goto_webhook_event",
-    source_table: "call_records",
-    status: "completed",
-    error_details: typeof payload === "object" ? (payload as Record<string, unknown>) : { raw: text.slice(0, 1000) },
-    completed_at: new Date().toISOString(),
-  });
+  // Body-embedded challenge.
+  if (payload && typeof payload === "object") {
+    const p = payload as Record<string, unknown>;
+    const bodyChallenge = p.challenge ?? p.validationToken ?? p.verificationToken;
+    if (typeof bodyChallenge === "string") {
+      return NextResponse.json({ challenge: bodyChallenge });
+    }
+  }
 
   if (!payload || typeof payload !== "object") {
     return NextResponse.json({ ok: true, ignored: "non-object payload" });
