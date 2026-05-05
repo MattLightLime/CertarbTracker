@@ -9,7 +9,7 @@ const NAV: { href: string; label: string }[] = [
   { href: "/dashboard/calls", label: "Inbound Calls" },
   { href: "/dashboard/leads", label: "All Leads" },
   { href: "/dashboard/attribution", label: "Jobber Attribution" },
-  { href: "/dashboard/review", label: "Review Queue" },
+  { href: "/dashboard/review", label: "Missed Call Followup" },
   { href: "/dashboard/import", label: "Import / Sync" },
   { href: "/dashboard/spend", label: "Marketing Spend" },
   { href: "/dashboard/settings", label: "Settings" },

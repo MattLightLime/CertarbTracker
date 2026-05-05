@@ -1,45 +1,134 @@
+import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
-import { ReviewItem } from "@/components/ReviewItem";
+import { MissedCallRow, type MissedCall } from "@/components/MissedCallRow";
+import { timezoneAbbreviation } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
 
-export default async function ReviewPage() {
+interface SearchParams {
+  show?: string;
+}
+
+const WINDOW_HOURS = 72;
+
+export default async function ReviewPage({
+  searchParams,
+}: {
+  searchParams: SearchParams;
+}) {
   const supabase = createSupabaseServer();
+  const sinceIso = new Date(Date.now() - WINDOW_HOURS * 3600 * 1000).toISOString();
+  const showHandled = searchParams.show === "handled" || searchParams.show === "all";
+  const showAll = searchParams.show === "all";
 
-  const { data: items } = await supabase
-    .from("manual_review_queue")
+  let query = supabase
+    .from("call_records")
     .select(
-      "*, jobber_quotes(quote_number, client_name, client_phone_normalized, client_email, total, status, lead_source_raw, drafted_date), suggested_source:lead_sources!suggested_source_id(slug, display_name), suggested_lead:leads!suggested_lead_id(id, first_name, last_name, phone_normalized, email)",
+      "id, call_date, caller_phone_normalized, caller_phone_raw, caller_name, caller_city, caller_state, tracking_number, called_number_label, is_first_time_caller, handled, handled_at, handled_by_email, handled_note, lead_sources:lead_source_id(display_name)",
     )
-    .eq("status", "pending")
-    .order("created_at", { ascending: false })
-    .limit(100);
+    .eq("direction", "inbound")
+    .eq("call_result", "missed")
+    .eq("is_duplicate", false)
+    .gte("call_date", sinceIso)
+    .order("call_date", { ascending: false })
+    .limit(500);
 
-  const { data: sources } = await supabase
-    .from("lead_sources")
-    .select("slug, display_name")
-    .eq("is_active", true)
-    .order("display_name");
+  if (!showAll) {
+    query = query.eq("handled", showHandled);
+  }
+
+  const { data: rows } = await query;
+
+  const calls: MissedCall[] = (rows ?? []).map((r) => {
+    const src = (r as { lead_sources?: { display_name?: string } | null }).lead_sources;
+    return {
+      id: r.id as string,
+      call_date: r.call_date as string,
+      caller_phone_normalized: r.caller_phone_normalized as string | null,
+      caller_phone_raw: r.caller_phone_raw as string | null,
+      caller_name: r.caller_name as string | null,
+      caller_city: r.caller_city as string | null,
+      caller_state: r.caller_state as string | null,
+      tracking_number: r.tracking_number as string | null,
+      called_number_label: r.called_number_label as string | null,
+      source_display_name: src?.display_name ?? null,
+      is_first_time_caller: r.is_first_time_caller as boolean | null,
+      handled: r.handled as boolean,
+      handled_at: r.handled_at as string | null,
+      handled_by_email: r.handled_by_email as string | null,
+      handled_note: r.handled_note as string | null,
+    };
+  });
+
+  const openCount = calls.filter((c) => !c.handled).length;
+  const handledCount = calls.filter((c) => c.handled).length;
 
   return (
     <div className="space-y-4">
       <header>
-        <h1 className="text-2xl font-semibold">Review queue</h1>
+        <h1 className="text-2xl font-semibold">Missed call followup</h1>
         <p className="text-sm text-muted-foreground">
-          Quotes the matching engine wasn&apos;t confident about. Resolve to record attribution.
+          Inbound missed calls from the last {WINDOW_HOURS} hours. Mark each one
+          handled with a short note for an audit trail. Times shown in{" "}
+          <strong>{timezoneAbbreviation()}</strong>.
         </p>
       </header>
 
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <FilterLink
+          label={`Open (${openCount})`}
+          active={!showHandled && !showAll}
+          href="/dashboard/review"
+        />
+        <FilterLink
+          label={`Handled (${handledCount})`}
+          active={showHandled && !showAll}
+          href="/dashboard/review?show=handled"
+        />
+        <FilterLink
+          label="All"
+          active={showAll}
+          href="/dashboard/review?show=all"
+        />
+      </div>
+
       <div className="space-y-3">
-        {(items ?? []).map((item) => (
-          <ReviewItem key={item.id} item={item} sources={sources ?? []} />
+        {calls.map((c) => (
+          <MissedCallRow key={c.id} call={c} />
         ))}
-        {(!items || items.length === 0) && (
+        {calls.length === 0 && (
           <div className="rounded-lg border border-border p-8 text-center text-sm text-muted-foreground">
-            Queue empty. Run matching after each Jobber import to populate it.
+            {showAll
+              ? `No missed calls in the last ${WINDOW_HOURS} hours.`
+              : showHandled
+              ? "No handled missed calls in this window yet."
+              : "No open missed calls — nice work."}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+function FilterLink({
+  label,
+  active,
+  href,
+}: {
+  label: string;
+  active: boolean;
+  href: string;
+}) {
+  return (
+    <Link
+      href={href}
+      className={
+        active
+          ? "rounded-md bg-accent px-3 py-1 text-accent-foreground"
+          : "rounded-md border border-border px-3 py-1 hover:bg-muted"
+      }
+    >
+      {label}
+    </Link>
   );
 }
