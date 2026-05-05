@@ -110,7 +110,12 @@ export default async function CallsPage({
                     )}
                   </td>
                   <td className="px-3 py-2 font-mono text-xs">{formatPhone(c.caller_phone_normalized) || c.caller_phone_raw || "—"}</td>
-                  <td className="px-3 py-2 font-mono text-xs">{formatPhone(c.tracking_number) || "—"}</td>
+                  <td className="px-3 py-2 text-xs">
+                    <div className="font-mono">{formatPhone(c.tracking_number) || "—"}</div>
+                    {c.called_number_label && (
+                      <div className="text-muted-foreground">{c.called_number_label}</div>
+                    )}
+                  </td>
                   <td className="px-3 py-2 text-xs">
                     {src?.display_name ?? <span className="text-muted-foreground">unattributed</span>}
                   </td>

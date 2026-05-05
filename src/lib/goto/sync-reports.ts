@@ -124,15 +124,16 @@ export async function syncGotoCallReports(
     const customerPhoneNorm = normalizePhone(p.customerPhone);
     const trackingNorm = normalizePhone(p.trackingNumber);
 
-    // Source attribution by tracking-number match
+    // Source attribution by tracking-number match. Keep GoTo's free-text
+    // name in called_number_label (e.g. "TM MAP LISTING NASHVILLE 629-236-3636")
+    // — that's what the user sees in GoTo and matches their mental model.
+    // Our internal slug is reachable via lead_source_id for normalized
+    // identifiers everywhere else.
     let sourceId: string | null = null;
-    let trackingLabel: string | null = p.trackingName ?? null;
+    const trackingLabel: string | null = p.trackingName ?? null;
     if (trackingNorm) {
       const match = trackingNumToSource.get(trackingNorm);
-      if (match) {
-        sourceId = match.id;
-        trackingLabel = match.slug; // prefer our slug over GoTo's free-text name
-      }
+      if (match) sourceId = match.id;
     }
     void slugToId; // reserved for future user-key→id mapping
 
