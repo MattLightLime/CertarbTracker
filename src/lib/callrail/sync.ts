@@ -134,11 +134,13 @@ export async function syncCallRailCalls(
     }
   }
 
-  // Pull calls once per unique account (no `fields` param — CallRail rejects
-  // some valid-looking values; defaults give us everything we use anyway).
+  // Pull calls once per unique account. Request company_name + attribution
+  // fields (these names verified against CallRail's error-message field list).
+  // Don't include 'referrer' or 'landing_page_url' — those aren't valid.
+  const fields = "company_name,company_id,source,source_name,medium,campaign,keywords";
   for (const [accountId, token] of accountToToken.entries()) {
     try {
-      const calls = await listCalls(token, accountId, { startDate, endDate });
+      const calls = await listCalls(token, accountId, { startDate, endDate, fields });
       for (const c of calls) {
         c._account = { id: accountId, name: "callrail" };
       }
