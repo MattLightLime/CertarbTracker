@@ -1,37 +1,70 @@
 /**
  * GoTo Call Events Report API client.
  *
- * Per docs (developer.goto.com/guides/GoToConnect/16_CallEventsReport):
+ * Per docs + verified against actual responses:
  *
  *   GET /call-events-report/v1/report-summaries?accountKey=&startTime=&endTime=
- *   → Lists every conversation in the time window (paginated).
- *     Includes calls regardless of how they were answered — queue, AI
- *     receptionist, multi-user, missed. THIS is the account-wide endpoint
- *     the per-user /call-history/v1/calls path doesn't expose.
+ *   → Lists every conversation in the window with EVERYTHING we need:
+ *      caller.number   = customer's phone number (E.164)
+ *      caller.name     = CNAM display name (e.g. "MURFREESBORO TN")
+ *      caller.type.number = tracking line they dialed
+ *      caller.type.name   = tracking line's display name
+ *      callerOutcome   = "LEFT_DIAL_PLAN" | "ANSWERED" | etc
+ *      callAnswered    = ISO timestamp if answered
  *
  *   GET /call-events-report/v1/reports/{conversationSpaceId}
- *   → Full call detail with all participants and state transitions.
+ *   → Per-call detail. Same caller info wrapped differently — only needed
+ *     if we want callStates / IVR routing detail.
  *
- * OAuth scope: cr.v1.read (already in our user's token).
+ * Scope: cr.v1.read (already in our token).
  */
 import type { GotoTokens } from "./auth";
 
 const API = "https://api.goto.com/call-events-report/v1";
 
+/** Caller node: has the customer at top-level + tracking line nested in `type`. */
+export interface CallerNode {
+  name?: string;
+  number?: string;
+  legId?: string;
+  recordingId?: string;
+  type?: {
+    value?: string;
+    phoneNumberId?: string;
+    number?: string;
+    name?: string;
+    callProvider?: string;
+  };
+}
+
 export interface CallReportSummary {
   conversationSpaceId: string;
   accountKey?: string;
   callCreated?: string;
+  callAnswered?: string;
   callEnded?: string;
+  callInitiator?: string;
+  direction?: string;
+  caller?: CallerNode;
+  callerOutcome?: string;
+  participants?: CallerNode[];
 }
 
-export interface CallReportParticipant {
-  participantId?: string;
-  phoneNumber?: string;
-  displayName?: string;
-  name?: string;
+export interface ReportParticipant {
+  id?: string;
+  legId?: string;
+  type?: {
+    value?: string;
+    number?: string;
+    name?: string;
+    phoneNumberId?: string;
+    extensionNumber?: string;
+    caller?: { name?: string; number?: string };
+    callee?: { name?: string; number?: string };
+    callProvider?: string;
+  };
   status?: { value?: string };
-  type?: { value?: string; extensionNumber?: string };
+  recordings?: Array<{ id?: string; startTimestamp?: string }>;
 }
 
 export interface CallReport {
@@ -40,13 +73,12 @@ export interface CallReport {
   callEnded?: string;
   direction?: string;
   accountKey?: string;
-  participants?: CallReportParticipant[];
-  callStates?: Array<{ type?: string; timestamp?: string }>;
+  callInitiator?: string;
+  participants?: ReportParticipant[];
+  callStates?: Array<{ type?: string; timestamp?: string; participants?: ReportParticipant[] }>;
 }
 
-/**
- * Lists every call summary in [since, until] for the account. Auto-paginates.
- */
+/** Lists every call summary in [since, until]. Auto-paginates. */
 export async function listCallReportSummaries(
   tokens: GotoTokens,
   accountKey: string,
@@ -87,9 +119,7 @@ export async function listCallReportSummaries(
   return all;
 }
 
-/**
- * Fetches the full call report for a single conversationSpaceId.
- */
+/** Fetches the full call report for a single conversationSpaceId. */
 export async function fetchCallReport(
   tokens: GotoTokens,
   conversationSpaceId: string,
@@ -110,59 +140,70 @@ export async function fetchCallReport(
 }
 
 /**
- * Extracts the external customer's phone number from a report's participants.
- * Returns the first participant whose type indicates an external (PSTN/MOBILE/
- * EXTERNAL) leg, falling back to any participant with a 10-digit phone number.
+ * Parse a summary into the fields we need. Returns null if the summary
+ * doesn't have an external customer phone (shouldn't happen for inbound
+ * calls but defensive).
  */
-export function findExternalParticipant(
-  report: CallReport,
-): CallReportParticipant | null {
-  const ps = report.participants ?? [];
-  // Strong signal: type.value is EXTERNAL/PSTN/MOBILE
-  const explicit = ps.find((p) => {
-    const t = p.type?.value?.toUpperCase() ?? "";
-    return t === "EXTERNAL" || t === "PSTN" || t === "MOBILE";
-  });
-  if (explicit) return explicit;
-  // Fallback: any participant with a phoneNumber that doesn't look like an extension
-  return (
-    ps.find((p) => p.phoneNumber && /^\+?\d{10,15}$/.test(p.phoneNumber)) ?? null
-  );
+export interface ParsedSummary {
+  conversationSpaceId: string;
+  isInbound: boolean;
+  callDate: string;
+  callAnswered: string | null;
+  callEnded: string | null;
+  durationSec: number | null;
+  customerPhone: string | null;
+  customerName: string | null;
+  trackingNumber: string | null;
+  trackingName: string | null;
+  callerOutcome: string | null;
+  callResult: "answered" | "missed" | "voicemail";
 }
 
-/**
- * Extracts the answering staff member from a report.
- */
-export function findAnsweringParticipant(
-  report: CallReport,
-): CallReportParticipant | null {
-  const ps = report.participants ?? [];
-  return (
-    ps.find(
-      (p) =>
-        (p.status?.value ?? "").toUpperCase() === "ANSWERED" &&
-        (p.type?.value ?? "").toUpperCase() !== "EXTERNAL",
-    ) ?? null
-  );
-}
+export function parseCallSummary(s: CallReportSummary): ParsedSummary {
+  const direction = (s.direction ?? "").toUpperCase();
+  const isInbound = direction === "INBOUND";
 
-/**
- * Determines the call_result based on participant statuses + callStates.
- */
-export function deriveCallResult(report: CallReport): string {
-  const states = report.callStates ?? [];
-  const lastType = states[states.length - 1]?.type?.toUpperCase();
-  if (lastType === "ANSWERED") return "answered";
+  // Customer is at summary.caller.{number, name}
+  const customerPhone = s.caller?.number ?? null;
+  const customerName = s.caller?.name ?? null;
 
-  const anyAnswered = (report.participants ?? []).some(
-    (p) => (p.status?.value ?? "").toUpperCase() === "ANSWERED",
-  );
-  if (anyAnswered) return "answered";
+  // Tracking line dialed is at summary.caller.type.{number, name}
+  const trackingNumber = s.caller?.type?.number ?? null;
+  const trackingName = s.caller?.type?.name ?? null;
 
-  const anyVoicemail = (report.participants ?? []).some(
-    (p) => (p.status?.value ?? "").toUpperCase().includes("VOICEMAIL"),
-  );
-  if (anyVoicemail) return "voicemail";
+  const callDate = s.callCreated ?? new Date().toISOString();
+  const callAnswered = s.callAnswered ?? null;
+  const callEnded = s.callEnded ?? null;
 
-  return "missed";
+  const durationSec =
+    callEnded && s.callCreated
+      ? Math.round((new Date(callEnded).getTime() - new Date(s.callCreated).getTime()) / 1000)
+      : null;
+
+  // callerOutcome values seen: LEFT_DIAL_PLAN, ANSWERED, ABANDONED, ...
+  // callAnswered presence is the most reliable "did someone pick up" signal.
+  const outcome = s.callerOutcome?.toUpperCase() ?? "";
+  let callResult: "answered" | "missed" | "voicemail" = "missed";
+  if (callAnswered) {
+    callResult = "answered";
+  } else if (outcome.includes("VOICEMAIL")) {
+    callResult = "voicemail";
+  } else {
+    callResult = "missed";
+  }
+
+  return {
+    conversationSpaceId: s.conversationSpaceId,
+    isInbound,
+    callDate,
+    callAnswered,
+    callEnded,
+    durationSec,
+    customerPhone,
+    customerName,
+    trackingNumber,
+    trackingName,
+    callerOutcome: s.callerOutcome ?? null,
+    callResult,
+  };
 }
