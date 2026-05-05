@@ -1,7 +1,6 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
-import { GotoCsvUploadForm } from "@/components/GotoCsvUploadForm";
 import { formatDateTime } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
@@ -16,19 +15,19 @@ export default async function ImportPage() {
     .order("started_at", { ascending: false })
     .limit(20);
 
-  // Stale-import detection: warn if no GoTo CSV import in 36h
-  const { data: lastGotoCsv } = await supabase
+  // Stale-sync detection: warn if no GoTo API sync in 12h (cron runs every 6h).
+  const { data: lastGotoSync } = await supabase
     .from("data_sync_log")
     .select("started_at, sync_type")
-    .in("sync_type", ["goto_csv_import", "goto_csv_fetch", "csv_import"])
+    .in("sync_type", ["goto_reports_pull"])
     .in("status", ["completed", "partial"])
     .order("started_at", { ascending: false })
     .limit(1);
-  const lastImportAt = lastGotoCsv?.[0]?.started_at;
+  const lastImportAt = lastGotoSync?.[0]?.started_at;
   const staleHours = lastImportAt
     ? (Date.now() - new Date(lastImportAt).getTime()) / 3_600_000
     : Infinity;
-  const isStale = staleHours > 36;
+  const isStale = staleHours > 12;
 
   return (
     <div className="space-y-8">
@@ -43,9 +42,9 @@ export default async function ImportPage() {
         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
           <strong>Stale data:</strong>{" "}
           {lastImportAt
-            ? `last GoTo CSV import was ${Math.round(staleHours)}h ago.`
-            : "no GoTo CSV imports yet."}{" "}
-          Upload a fresh export below or check your auto-import setup.
+            ? `last GoTo sync was ${Math.round(staleHours)}h ago.`
+            : "no GoTo sync yet."}{" "}
+          Click <strong>Sync GoTo calls now</strong> below or check the cron is running.
         </div>
       )}
 
@@ -67,53 +66,6 @@ export default async function ImportPage() {
           backfill up to 30 days at once.
         </p>
         <GotoSyncButton />
-      </section>
-
-      <section className="rounded-lg border border-border p-6">
-        <h2 className="mb-3 text-base font-medium">GoTo Call Reports CSV</h2>
-        <p className="mb-3 text-xs text-muted-foreground">
-          Export from GoTo Admin → <strong>Call Reports → All calls</strong> → Export → CSV.
-          Captures every call (including queue + AI receptionist + missed). Idempotent — safe to
-          re-upload overlapping date ranges. Inbound rows with a 10-digit caller phone become leads;
-          attribution lands when a participant phone matches a configured tracking number on{" "}
-          <code>lead_sources.goto_number</code>.
-        </p>
-        <GotoCsvUploadForm />
-
-        <details className="mt-4 rounded-md bg-muted/30 p-3 text-xs">
-          <summary className="cursor-pointer font-medium">Auto-import setup</summary>
-          <div className="mt-2 space-y-2 text-muted-foreground">
-            <p>
-              External services can POST CSVs directly. Set <code>IMPORT_TOKEN</code> in Vercel
-              env vars to any random string, then use either path:
-            </p>
-            <p className="font-mono text-[11px]">
-              <strong>Multipart upload</strong>
-              <br />
-              POST /api/import/goto-csv
-              <br />
-              Header: X-Import-Token: &lt;token&gt;
-              <br />
-              Body: multipart/form-data with field <code>file</code>
-            </p>
-            <p className="font-mono text-[11px]">
-              <strong>URL fetch (Zapier/Make-friendly)</strong>
-              <br />
-              POST /api/import/goto-csv-fetch
-              <br />
-              Header: X-Import-Token: &lt;token&gt;
-              <br />
-              Body: <code>{`{"url": "https://..."}`}</code>
-            </p>
-            <p>
-              Three common automation paths: (1) <strong>Postmark Inbound</strong> — give GoTo
-              an inbound address, Postmark POSTs the email&apos;s CSV attachment to /goto-csv;
-              (2) <strong>Zapier/Make</strong> — Gmail filter on GoTo emails → POST attachment to
-              /goto-csv; (3) <strong>cron-job.org</strong> with a Drive direct-download URL → POST
-              to /goto-csv-fetch.
-            </p>
-          </div>
-        </details>
       </section>
 
       <section>
