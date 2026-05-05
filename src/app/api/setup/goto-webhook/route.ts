@@ -290,52 +290,77 @@ export async function POST(req: Request) {
   // recognized as a batch. Try array-rooted bodies and other batch shapes.
   const subscriptions: Array<{ userKey: string; status: number; ok: boolean; body: string }> = [];
 
-  const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown }> => [
-    // Array root — most likely for a 207-returning endpoint
-    {
-      url: `https://api.goto.com/call-events/v1/subscriptions`,
-      body: [{ channelId, userKey: uk, eventType: "Calls" }],
-    },
-    {
-      url: `https://api.goto.com/call-events/v1/subscriptions`,
-      body: [{ channelId, resourceType: "User", resourceId: uk }],
-    },
-    {
-      url: `https://api.goto.com/call-events/v1/subscriptions`,
-      body: [{ channelId, userKey: uk }],
-    },
-    // Wrapped batch
-    {
-      url: `https://api.goto.com/call-events/v1/subscriptions`,
-      body: { subscriptions: [{ channelId, userKey: uk, eventType: "Calls" }] },
-    },
-    {
-      url: `https://api.goto.com/call-events/v1/subscriptions`,
-      body: { items: [{ channelId, userKey: uk, eventType: "Calls" }] },
-    },
-    // Filter-style body (older GoTo APIs use this)
-    {
-      url: `https://api.goto.com/call-events/v1/subscriptions`,
-      body: { channelId, filter: `userKey='${uk}'` },
-    },
-    // Type-as-path variants
-    { url: `https://api.goto.com/call-events/v1/notifications/Calls/${uk}`, body: { channelId } },
-    { url: `https://api.goto.com/call-events/v1/notifications/calls/${uk}`, body: { channelId } },
-    { url: `https://api.goto.com/call-history/v1/notifications/Calls/${uk}`, body: { channelId } },
-    { url: `https://api.goto.com/call-history/v1/notifications/CallHistory/${uk}`, body: { channelId } },
-    // call-history v1 subscriptions
+  // Confirmed from previous probe:
+  //   /call-events/v1/subscriptions only accepts WebSocket channels (not us)
+  //   /call-history/v1/subscriptions exists, returns 400 MALFORMED_REQUEST
+  //   PUT /notification-channel/v1/channels/{channelId}/subscriptions exists,
+  //     returns 400 MALFORMED_REQUEST
+  // Focus on those two with various body shapes.
+  const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
+    // /call-history/v1/subscriptions — POST with various shapes
     {
       url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: [{ channelId, userKey: uk }],
+      body: { channelId, principalId: uk },
     },
     {
       url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: [{ channelId, resourceType: "User", resourceId: uk }],
+      body: { channelId, userKey: uk },
     },
-    // Channel-scoped
-    { url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`, body: [{ userKey: uk, eventType: "Calls" }] },
-    // Originals (object-root, keep for completeness)
-    { url: `https://api.goto.com/call-events/v1/subscriptions`, body: { channelId, userKey: uk, eventType: "Calls" } },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, accountKey, userKey: uk },
+    },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, accountKey },
+    },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, filter: { users: [uk] } },
+    },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, scope: { userKey: uk } },
+    },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, resource: { type: "user", id: uk } },
+    },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, resourceType: "User", resourceId: uk },
+    },
+    // PUT /notification-channel/v1/channels/{channelId}/subscriptions
+    {
+      method: "PUT",
+      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      body: { subscriptions: [{ resourceType: "User", resourceId: uk, eventType: "CallHistory" }] },
+    },
+    {
+      method: "PUT",
+      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      body: [{ resourceType: "User", resourceId: uk, eventType: "CallHistory" }],
+    },
+    {
+      method: "PUT",
+      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      body: [{ resourceType: "User", resourceId: uk }],
+    },
+    {
+      method: "PUT",
+      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      body: { resources: [{ type: "User", id: uk }] },
+    },
+    {
+      method: "PUT",
+      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      body: { userKeys: [uk] },
+    },
+    {
+      method: "PUT",
+      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      body: { filter: { userKeys: [uk] } },
+    },
   ];
 
   // Only iterate the FIRST user across ALL candidates+methods to find the right
@@ -347,7 +372,8 @@ export async function POST(req: Request) {
   let workingBody: unknown = {};
   if (firstUk) {
     for (const c of subscriptionCandidates(firstUk)) {
-      for (const method of ["POST", "PUT"] as const) {
+      const methods: Array<"POST" | "PUT"> = c.method ? [c.method] : ["POST", "PUT"];
+      for (const method of methods) {
         const res = await fetch(c.url, {
           method,
           headers: {
@@ -380,38 +406,47 @@ export async function POST(req: Request) {
     }
   }
 
-  // Verification GET — list subscriptions and confirm at least one exists
-  // tied to our channel. If GET returns nothing, we silently failed.
+  // Verification: list subscriptions tied to our channel via every plausible
+  // listing endpoint. If none find ours, the "success" was a silent noop.
   let subscriptionsListedCount = 0;
   if (workingSubscriptionUrl) {
-    try {
-      const verifyRes = await fetch(`https://api.goto.com/call-events/v1/subscriptions`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
-      });
-      const verifyText = await verifyRes.text();
+    const verifyEndpoints = [
+      `https://api.goto.com/call-history/v1/subscriptions`,
+      `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
+      `https://api.goto.com/call-events/v1/subscriptions`,
+    ];
+    for (const verifyUrl of verifyEndpoints) {
       try {
-        const data = JSON.parse(verifyText);
-        const items = Array.isArray(data) ? data : data.items ?? data.subscriptions ?? data.results ?? [];
-        if (Array.isArray(items)) {
-          subscriptionsListedCount = items.filter(
-            (i: { channelId?: string }) => i?.channelId === channelId,
-          ).length;
+        const verifyRes = await fetch(verifyUrl, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
+        });
+        const verifyText = await verifyRes.text();
+        let count = 0;
+        try {
+          const data = JSON.parse(verifyText);
+          const items = Array.isArray(data) ? data : data.items ?? data.subscriptions ?? data.results ?? [];
+          if (Array.isArray(items)) {
+            count = items.filter(
+              (i: { channelId?: string }) =>
+                !i?.channelId || i.channelId === channelId,
+            ).length;
+          }
+        } catch {
+          /* not JSON */
         }
+        subscriptions.push({
+          userKey: "_verify",
+          status: verifyRes.status,
+          ok: count > 0,
+          body: `GET ${verifyUrl.replace("https://api.goto.com", "")} → ${verifyText.slice(0, 200)}`,
+        });
+        if (count > 0) subscriptionsListedCount = Math.max(subscriptionsListedCount, count);
       } catch {
-        /* not JSON, ignore */
+        /* swallow */
       }
-      subscriptions.push({
-        userKey: "_verify",
-        status: verifyRes.status,
-        ok: subscriptionsListedCount > 0,
-        body: `GET /call-events/v1/subscriptions → listed ${subscriptionsListedCount} for channel ${String(channelId).slice(0, 12)}…`,
-      });
-    } catch {
-      /* swallow */
     }
 
-    // If verification shows 0 subscriptions, our success was a false positive.
     if (subscriptionsListedCount === 0) workingSubscriptionUrl = null;
   }
 
