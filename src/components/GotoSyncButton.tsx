@@ -28,7 +28,9 @@ export function GotoSyncButton() {
     const data: SyncResult = await res.json();
     setResult(data);
     setBusy(false);
-    if (data.ok) router.refresh();
+    if (data.ok) {
+      setTimeout(() => router.refresh(), 4000);
+    }
   }
 
   return (

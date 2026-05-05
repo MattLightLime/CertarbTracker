@@ -28,7 +28,11 @@ export function CallRailSyncButton() {
     const data: SyncResult = await res.json();
     setResult(data);
     setBusy(false);
-    if (data.ok) router.refresh();
+    // Defer router.refresh() so the result panel stays visible long enough
+    // to read. Navigation reset was wiping it instantly.
+    if (data.ok) {
+      setTimeout(() => router.refresh(), 4000);
+    }
   }
 
   return (
