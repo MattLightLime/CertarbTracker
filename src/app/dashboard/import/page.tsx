@@ -2,7 +2,6 @@ import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
 import { GotoCsvUploadForm } from "@/components/GotoCsvUploadForm";
-import { GotoWebhookSetup } from "@/components/GotoWebhookSetup";
 import { formatDateTime } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
@@ -60,24 +59,12 @@ export default async function ImportPage() {
       </section>
 
       <section className="rounded-lg border border-border p-6">
-        <h2 className="mb-3 text-base font-medium">GoTo real-time webhook (recommended)</h2>
+        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync</h2>
         <p className="mb-3 text-xs text-muted-foreground">
-          Registers our app as a webhook receiver with GoTo. Every call event fires to{" "}
-          <code>/api/webhooks/goto</code> in real time — including queue calls, AI receptionist
-          handoffs, and missed calls. No polling, no CSV uploads. The setup creates a notification
-          channel and subscribes each user&apos;s call events to it.
-        </p>
-        <GotoWebhookSetup />
-      </section>
-
-      <section className="rounded-lg border border-border p-6">
-        <h2 className="mb-3 text-base font-medium">GoTo Connect call sync (account-wide)</h2>
-        <p className="mb-3 text-xs text-muted-foreground">
-          Pulls every call in the account via GoTo&apos;s Call Events Report API — including
-          queue-routed calls, AI-receptionist calls, and missed-by-everyone calls. Lists call
-          summaries for the time window, fetches full participant detail for each new
-          conversation, and upserts. Idempotent on conversationSpaceId. Runs every 6 hours via
-          cron; this button forces a manual pull.
+          Pulls every call in the account — including queue-routed, AI-receptionist, and
+          missed calls. Idempotent on conversationSpaceId, so re-running is safe. Runs every
+          6 hours via cron; the button below forces a manual pull, and the dropdown lets you
+          backfill up to 30 days at once.
         </p>
         <GotoSyncButton />
       </section>
