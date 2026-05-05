@@ -290,77 +290,30 @@ export async function POST(req: Request) {
   // recognized as a batch. Try array-rooted bodies and other batch shapes.
   const subscriptions: Array<{ userKey: string; status: number; ok: boolean; body: string }> = [];
 
-  // Confirmed from previous probe:
-  //   /call-events/v1/subscriptions only accepts WebSocket channels (not us)
-  //   /call-history/v1/subscriptions exists, returns 400 MALFORMED_REQUEST
-  //   PUT /notification-channel/v1/channels/{channelId}/subscriptions exists,
-  //     returns 400 MALFORMED_REQUEST
-  // Focus on those two with various body shapes.
-  const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
-    // ⭐ Confirmed working: { channelId, accountKey, userKey } → 201 Created.
+  // Per official GoTo docs (developer.goto.com/guides/GoToConnect/15_HOW_useCallEventsApi):
+  //   POST https://api.goto.com/call-events/v1/subscriptions
+  //   {
+  //     "channelId": "Webhook.<channelId>",   ← MUST have "Webhook." prefix
+  //     "accountKeys": [{
+  //       "id": "<accountKey>",
+  //       "events": ["STARTING", "ENDING", ...]
+  //     }]
+  //   }
+  // The Webhook. prefix tells GoTo to look up the channel as a Webhook
+  // type. Without it, GoTo defaults to WebSocket lookup and fails with
+  // "Notification Channel must be a WebSocket channel".
+  const subscriptionCandidates = (_uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
     {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, accountKey, userKey: uk },
-    },
-    // Fallbacks in case the user has a different config
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, principalId: uk },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, userKey: uk },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, accountKey },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, filter: { users: [uk] } },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, scope: { userKey: uk } },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, resource: { type: "user", id: uk } },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, resourceType: "User", resourceId: uk },
-    },
-    // PUT /notification-channel/v1/channels/{channelId}/subscriptions
-    {
-      method: "PUT",
-      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      body: { subscriptions: [{ resourceType: "User", resourceId: uk, eventType: "CallHistory" }] },
-    },
-    {
-      method: "PUT",
-      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      body: [{ resourceType: "User", resourceId: uk, eventType: "CallHistory" }],
-    },
-    {
-      method: "PUT",
-      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      body: [{ resourceType: "User", resourceId: uk }],
-    },
-    {
-      method: "PUT",
-      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      body: { resources: [{ type: "User", id: uk }] },
-    },
-    {
-      method: "PUT",
-      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      body: { userKeys: [uk] },
-    },
-    {
-      method: "PUT",
-      url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      body: { filter: { userKeys: [uk] } },
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: {
+        channelId: `Webhook.${channelId}`,
+        accountKeys: [
+          {
+            id: accountKey,
+            events: ["STARTING", "ANSWERED", "ENDING", "ENDED", "TRANSFERRED", "HOLDING"],
+          },
+        ],
+      },
     },
   ];
 

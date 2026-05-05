@@ -80,45 +80,68 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, ignored: "non-object payload" });
   }
 
-  // Some webhooks wrap data in `{ event: { ... } }` or `{ data: { ... } }`.
+  // GoTo call-events payload (verified against docs):
+  // {
+  //   "metadata": { "conversationSpaceId", "direction", "accountKey", "callCreated" },
+  //   "state":    { "id", "sequenceNumber", "type", "participants": [...], "timestamp" }
+  // }
   const root = payload as Record<string, unknown>;
-  const candidates = [root, root.data, root.event, root.callDetails, root.call];
-  let event: Record<string, unknown> | null = null;
-  for (const c of candidates) {
-    if (c && typeof c === "object") {
-      event = c as Record<string, unknown>;
-      break;
-    }
-  }
-  if (!event) {
-    return NextResponse.json({ ok: true, ignored: "no event object" });
-  }
+  const meta = (root.metadata ?? {}) as Record<string, unknown>;
+  const state = (root.state ?? {}) as Record<string, unknown>;
+  // Fall back to the older shape (some legacy webhooks use a flat object).
+  const event = Object.keys(meta).length || Object.keys(state).length ? null : (root.data ?? root.event ?? root) as Record<string, unknown>;
 
+  // External id: prefer conversationSpaceId (one per call, idempotent across
+  // STARTING/ANSWERED/ENDING events). Fall back to state.id then any legacy id.
   const externalId = String(
-    event.id ?? event.callId ?? event.legId ?? event.eventId ?? event.conversationId ?? "",
+    meta.conversationSpaceId ?? state.id ?? event?.id ?? event?.callId ?? event?.legId ?? "",
   );
   if (!externalId) {
     return NextResponse.json({ ok: true, ignored: "no external_id" });
   }
 
-  // Extract call fields defensively.
-  const directionStr = String(event.direction ?? event.callDirection ?? "").toUpperCase();
-  const isInbound = directionStr.includes("INBOUND") || directionStr.includes("OUT"); // see GoTo direction quirk
+  // Direction. INBOUND in call-events = customer calling us (the natural meaning).
+  const directionStr = String(meta.direction ?? event?.direction ?? "").toUpperCase();
+  const isInbound = directionStr === "INBOUND";
 
-  const fromObj = event.from ?? event.caller;
-  const toObj = event.to ?? event.callee;
-  const callerRaw = pickPhone(fromObj) ?? pickStringField(event, "callerNumber", "fromNumber");
-  const calleeRaw = pickPhone(toObj) ?? pickStringField(event, "calledNumber", "toNumber");
-  const ownerPhone = pickStringField(event, "ownerPhoneNumber", "ownerNumber");
+  // Participants. Each has type {value: "LINE"|"EXTERNAL"|..., extensionNumber}
+  // status {value: "RINGING"|"ANSWERED"|...}, plus phoneNumber for EXTERNAL parties.
+  const participants = Array.isArray(state.participants)
+    ? (state.participants as Array<Record<string, unknown>>)
+    : [];
+
+  const externalParticipant = participants.find((p) => {
+    const type = (p.type as { value?: string } | undefined)?.value ?? "";
+    return type === "EXTERNAL" || type === "PSTN" || type === "MOBILE";
+  });
+  const internalParticipant = participants.find((p) => {
+    const type = (p.type as { value?: string } | undefined)?.value ?? "";
+    return type === "LINE" || type === "EXTENSION" || type === "QUEUE";
+  });
+
+  const callerRaw =
+    (externalParticipant?.phoneNumber as string | undefined) ??
+    pickPhone(event?.from ?? event?.caller) ??
+    pickStringField(event ?? {}, "callerNumber", "fromNumber");
+  const calleeRaw =
+    pickPhone(event?.to ?? event?.callee) ??
+    pickStringField(event ?? {}, "calledNumber", "toNumber") ??
+    null;
+  const ownerPhone =
+    (internalParticipant?.phoneNumber as string | undefined) ??
+    pickStringField(event ?? {}, "ownerPhoneNumber", "ownerNumber");
 
   const callerNorm = normalizePhone(callerRaw);
   const calleeNorm = normalizePhone(calleeRaw);
   const ownerNorm = normalizePhone(ownerPhone);
 
-  const startTime = (event.startTime ?? event.callStartTime ?? new Date().toISOString()) as string;
-  const answerTime = event.answerTime as string | undefined;
+  const startTime = String(
+    meta.callCreated ?? state.timestamp ?? event?.startTime ?? new Date().toISOString(),
+  );
+  const answerTime = (event?.answerTime ?? meta.answerTime) as string | undefined;
+  const stateType = String(state.type ?? "").toUpperCase();
   const durationMs = (() => {
-    const d = event.duration ?? event.durationMs ?? event.callDuration;
+    const d = event?.duration ?? event?.durationMs;
     if (typeof d === "number") return d;
     if (typeof d === "string") {
       const n = Number.parseInt(d, 10);
@@ -151,14 +174,17 @@ export async function POST(req: Request) {
   const externalRaw = isInbound ? callerRaw : calleeRaw;
   const externalNorm = isInbound ? callerNorm : calleeNorm;
 
+  // call_result inference: use participant statuses if available, else state.type
   const callResult = (() => {
-    const state = String(event.state ?? event.callState ?? event.result ?? "").toLowerCase();
-    if (state.includes("voicemail")) return "voicemail";
-    if (state.includes("missed") || state.includes("noanswer") || state.includes("no_answer")) return "missed";
-    if (state.includes("answer") || state.includes("complete") || state.includes("ended")) {
-      return (durationSec ?? 0) > 0 || answerTime ? "answered" : "missed";
+    if (stateType === "ANSWERED") return "answered";
+    if (stateType === "ENDED" || stateType === "ENDING") {
+      const anyAnswered = participants.some(
+        (p) => (p.status as { value?: string } | undefined)?.value === "ANSWERED",
+      );
+      return anyAnswered ? "answered" : "missed";
     }
-    return answerTime ? "answered" : (durationSec && durationSec > 0 ? "answered" : "missed");
+    if (answerTime || (durationSec ?? 0) > 0) return "answered";
+    return "missed";
   })();
 
   // First-time check
@@ -172,6 +198,29 @@ export async function POST(req: Request) {
       .neq("external_id", externalId);
     isFirstTime = (count ?? 0) === 0;
   }
+
+  // Caller name: prefer participant displayName/name on the external party.
+  const callerName = (() => {
+    const fromExternal =
+      (externalParticipant?.displayName as string | undefined) ??
+      (externalParticipant?.name as string | undefined);
+    if (fromExternal) return fromExternal;
+    if (event) {
+      return (
+        pickStringField(event, "callerName", "fromName") ??
+        pickName(event.from ?? event.caller) ??
+        null
+      );
+    }
+    return null;
+  })();
+
+  // Who answered: the participant with status ANSWERED.
+  const answeredBy = participants.find(
+    (p) => (p.status as { value?: string } | undefined)?.value === "ANSWERED",
+  );
+  const answeredByName = (answeredBy?.displayName ?? answeredBy?.name) as string | undefined;
+  const answeredByExt = (answeredBy?.type as { extensionNumber?: string } | undefined)?.extensionNumber;
 
   // Upsert call_record
   const { error: crErr } = await supabase.from("call_records").upsert(
@@ -188,7 +237,9 @@ export async function POST(req: Request) {
       call_result: callResult,
       tracking_number: trackingNorm,
       lead_source_id: sourceId,
-      caller_name: pickStringField(event, "callerName", "fromName") ?? pickName(fromObj),
+      caller_name: callerName,
+      answered_by_name: answeredByName ?? null,
+      answered_by_extension: answeredByExt ?? null,
       is_first_time_caller: isFirstTime,
     },
     { onConflict: "source_system,external_id" },
@@ -199,9 +250,7 @@ export async function POST(req: Request) {
 
   // Lead upsert (inbound only with valid phone)
   if (isInbound && externalNorm) {
-    const callerName =
-      pickStringField(event, "callerName", "fromName") ?? pickName(fromObj) ?? "";
-    const [first, ...rest] = callerName.trim().split(/\s+/);
+    const [first, ...rest] = (callerName ?? "").trim().split(/\s+/);
     const last = rest.join(" ") || null;
     await supabase.from("leads").upsert(
       {
@@ -215,7 +264,7 @@ export async function POST(req: Request) {
         lead_date: startTime,
         ingestion_source: "goto_webhook",
         external_id: externalId,
-        raw_data: event as Record<string, unknown>,
+        raw_data: payload as Record<string, unknown>,
         call_duration_sec: durationSec,
       },
       { onConflict: "ingestion_source,external_id" },
