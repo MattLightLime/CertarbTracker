@@ -339,11 +339,21 @@ export async function POST(req: Request) {
           body: JSON.stringify(c.body),
         });
         const body = await res.text();
-        // 207 with empty body = silent noop. Treat as failure.
-        const isRealSuccess =
-          res.ok &&
-          res.status !== 207 ||
-          (res.status === 207 && body.length > 5 && body !== "{}\n" && body !== "{}");
+        // 207 Multi-Status responses wrap inner statuses per item — parse and
+        // treat as failure if any inner item is >= 400.
+        let isRealSuccess = res.ok && res.status !== 207;
+        if (res.status === 207) {
+          try {
+            const parsed = JSON.parse(body);
+            const items = parsed.accountKeys ?? parsed.items ?? parsed.results ?? [];
+            isRealSuccess =
+              Array.isArray(items) &&
+              items.length > 0 &&
+              items.every((it: { status?: number }) => (it?.status ?? 200) < 400);
+          } catch {
+            isRealSuccess = false;
+          }
+        }
         subscriptions.push({
           userKey: firstUk,
           status: res.status,
