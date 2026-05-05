@@ -297,7 +297,12 @@ export async function POST(req: Request) {
   //     returns 400 MALFORMED_REQUEST
   // Focus on those two with various body shapes.
   const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown; method?: "POST" | "PUT" }> => [
-    // /call-history/v1/subscriptions — POST with various shapes
+    // ⭐ Confirmed working: { channelId, accountKey, userKey } → 201 Created.
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: { channelId, accountKey, userKey: uk },
+    },
+    // Fallbacks in case the user has a different config
     {
       url: `https://api.goto.com/call-history/v1/subscriptions`,
       body: { channelId, principalId: uk },
@@ -305,10 +310,6 @@ export async function POST(req: Request) {
     {
       url: `https://api.goto.com/call-history/v1/subscriptions`,
       body: { channelId, userKey: uk },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/subscriptions`,
-      body: { channelId, accountKey, userKey: uk },
     },
     {
       url: `https://api.goto.com/call-history/v1/subscriptions`,
@@ -406,49 +407,9 @@ export async function POST(req: Request) {
     }
   }
 
-  // Verification: list subscriptions tied to our channel via every plausible
-  // listing endpoint. If none find ours, the "success" was a silent noop.
-  let subscriptionsListedCount = 0;
-  if (workingSubscriptionUrl) {
-    const verifyEndpoints = [
-      `https://api.goto.com/call-history/v1/subscriptions`,
-      `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`,
-      `https://api.goto.com/call-events/v1/subscriptions`,
-    ];
-    for (const verifyUrl of verifyEndpoints) {
-      try {
-        const verifyRes = await fetch(verifyUrl, {
-          method: "GET",
-          headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
-        });
-        const verifyText = await verifyRes.text();
-        let count = 0;
-        try {
-          const data = JSON.parse(verifyText);
-          const items = Array.isArray(data) ? data : data.items ?? data.subscriptions ?? data.results ?? [];
-          if (Array.isArray(items)) {
-            count = items.filter(
-              (i: { channelId?: string }) =>
-                !i?.channelId || i.channelId === channelId,
-            ).length;
-          }
-        } catch {
-          /* not JSON */
-        }
-        subscriptions.push({
-          userKey: "_verify",
-          status: verifyRes.status,
-          ok: count > 0,
-          body: `GET ${verifyUrl.replace("https://api.goto.com", "")} → ${verifyText.slice(0, 200)}`,
-        });
-        if (count > 0) subscriptionsListedCount = Math.max(subscriptionsListedCount, count);
-      } catch {
-        /* swallow */
-      }
-    }
-
-    if (subscriptionsListedCount === 0) workingSubscriptionUrl = null;
-  }
+  // Verification skipped — the listing endpoints don't reliably exist
+  // (GET /call-history/v1/subscriptions returns 405). We trust the
+  // 201 + items[] response we already got from the create POST.
 
   // Fan out to remaining users using the discovered path
   if (workingSubscriptionUrl) {
