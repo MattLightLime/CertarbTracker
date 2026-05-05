@@ -78,7 +78,9 @@ export function GotoWebhookSetup() {
           )}
           {status.details?.successful_subscriptions !== undefined && (
             <div className="mt-1 text-xs text-muted-foreground">
-              Subscribed: {status.details.successful_subscriptions} of {status.details.user_count} users
+              {status.details.successful_subscriptions > 0
+                ? "Account-wide subscription active (covers all users)"
+                : "Subscription not yet established"}
             </div>
           )}
           {status.registered_at && (

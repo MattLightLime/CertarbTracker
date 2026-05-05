@@ -411,38 +411,11 @@ export async function POST(req: Request) {
   // (GET /call-history/v1/subscriptions returns 405). We trust the
   // 201 + items[] response we already got from the create POST.
 
-  // Fan out to remaining users using the discovered path
-  if (workingSubscriptionUrl) {
-    for (const uk of userKeys.slice(1)) {
-      const url = workingSubscriptionUrl.replace(firstUk, uk);
-      // Deep-clone body and substitute firstUk → uk in any string field/array.
-      const cloned = JSON.parse(JSON.stringify(workingBody));
-      const substitute = (v: unknown): unknown => {
-        if (typeof v === "string") return v === firstUk ? uk : v;
-        if (Array.isArray(v)) return v.map(substitute);
-        if (v && typeof v === "object") {
-          const out: Record<string, unknown> = {};
-          for (const [k, vv] of Object.entries(v as Record<string, unknown>)) {
-            out[k] = substitute(vv);
-          }
-          return out;
-        }
-        return v;
-      };
-      const body = substitute(cloned);
-      const res = await fetch(url, {
-        method: workingMethod,
-        headers: {
-          Authorization: `Bearer ${tokens.access_token}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(body),
-      });
-      const text = await res.text();
-      subscriptions.push({ userKey: uk, status: res.status, ok: res.ok, body: text.slice(0, 200) });
-    }
-  }
+  // No fan-out: GoTo's call-history channel-subscription model allows ONE
+  // subscription per channel, and the subscription is account-wide. Trying
+  // to create more returns 409 CONFLICT. Subsequent users would just be
+  // dupes anyway — the single subscription delivers events for every user
+  // in the account.
 
   const successfulSubscriptions = subscriptions.filter((s) => s.ok);
 
