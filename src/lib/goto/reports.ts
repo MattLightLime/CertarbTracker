@@ -180,11 +180,20 @@ export function parseCallSummary(s: CallReportSummary): ParsedSummary {
       ? Math.round((new Date(callEnded).getTime() - new Date(s.callCreated).getTime()) / 1000)
       : null;
 
-  // callerOutcome values seen: LEFT_DIAL_PLAN, ANSWERED, ABANDONED, ...
-  // callAnswered presence is the most reliable "did someone pick up" signal.
+  // callerOutcome is the authoritative signal — `callAnswered` (timestamp)
+  // gets set when the IVR/dial-plan picks up, NOT when a human answers.
+  // A call that LEFT_DIAL_PLAN without a human picking up still has
+  // callAnswered set, so we can't trust it alone.
+  //
+  // Known outcome values:
+  //   ANSWERED         → human picked up
+  //   LEFT_DIAL_PLAN   → caller dropped while in IVR / dial plan (missed)
+  //   ABANDONED        → caller hung up before being routed (missed)
+  //   VOICEMAIL        → went to voicemail
+  //   (anything else)  → treat as missed
   const outcome = s.callerOutcome?.toUpperCase() ?? "";
   let callResult: "answered" | "missed" | "voicemail" = "missed";
-  if (callAnswered) {
+  if (outcome === "ANSWERED" || outcome.includes("ANSWERED_BY")) {
     callResult = "answered";
   } else if (outcome.includes("VOICEMAIL")) {
     callResult = "voicemail";
