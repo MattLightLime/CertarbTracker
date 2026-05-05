@@ -14,6 +14,7 @@ import { normalizePhone } from "@/lib/utils/phone";
 import { finishSync, startSync } from "@/lib/sync/log";
 import { getGotoAccessToken } from "./auth";
 import { getGotoUserInfo } from "./calls";
+import { dedupeCallRecords } from "@/lib/dedupe/calls";
 import {
   listCallReportSummaries,
   parseCallSummary,
@@ -209,6 +210,12 @@ export async function syncGotoCallReports(
       else leadsUpserted += 1;
     }
   }
+
+  // Cross-system dedupe: GoTo records that mirror CallRail records (because
+  // some GoTo lines forward through CallRail) get flagged as duplicates.
+  await dedupeCallRecords(supabase, { sinceHours: 24 * 14 }).catch(() => {
+    /* dedupe failure shouldn't fail the sync */
+  });
 
   const status = errors > 0 ? "partial" : "completed";
   await finishSync(supabase, logId, status, {

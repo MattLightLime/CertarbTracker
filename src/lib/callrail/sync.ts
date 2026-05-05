@@ -14,6 +14,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizePhone } from "@/lib/utils/phone";
 import { finishSync, startSync } from "@/lib/sync/log";
+import { dedupeCallRecords } from "@/lib/dedupe/calls";
 import {
   formatDateForApi,
   listAccounts,
@@ -304,6 +305,12 @@ export async function syncCallRailCalls(
       else leadsUpserted += 1;
     }
   }
+
+  // Cross-system dedupe: flag any GoTo record that mirrors a CallRail one
+  // (CallRail forwards some calls into GoTo, both systems log it).
+  await dedupeCallRecords(supabase, { sinceHours: 24 * 14 }).catch(() => {
+    /* dedupe failure shouldn't fail the sync */
+  });
 
   const status = errors > 0 ? "partial" : "completed";
   await finishSync(supabase, logId, status, {

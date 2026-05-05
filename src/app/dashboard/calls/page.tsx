@@ -10,6 +10,7 @@ interface SearchParams {
   source?: string;
   result?: string;
   first_time?: string;
+  show_dupes?: string;
 }
 
 const PAGE_SIZE = 100;
@@ -44,6 +45,11 @@ export default async function CallsPage({
   if (searchParams.result) query = query.eq("call_result", searchParams.result);
   if (searchParams.first_time === "yes") query = query.eq("is_first_time_caller", true);
   if (searchParams.first_time === "no") query = query.eq("is_first_time_caller", false);
+  // Hide cross-system duplicates by default (GoTo records that mirror CallRail
+  // records on forwarded numbers). show_dupes=1 surfaces them.
+  if (searchParams.show_dupes !== "1") {
+    query = query.eq("is_duplicate", false);
+  }
 
   const fromIdx = (page - 1) * PAGE_SIZE;
   const { data: calls, count } = await query.range(fromIdx, fromIdx + PAGE_SIZE - 1);
@@ -75,6 +81,16 @@ export default async function CallsPage({
         <FilterLink label="Answered" active={searchParams.result === "answered"} href="/dashboard/calls?result=answered" />
         <FilterLink label="Missed" active={searchParams.result === "missed"} href="/dashboard/calls?result=missed" />
         <FilterLink label="First-time only" active={searchParams.first_time === "yes"} href="/dashboard/calls?first_time=yes" />
+        <span className="ml-2 border-l border-border pl-2"></span>
+        <FilterLink
+          label={searchParams.show_dupes === "1" ? "Hide duplicates" : "Show duplicates"}
+          active={searchParams.show_dupes === "1"}
+          href={
+            searchParams.show_dupes === "1"
+              ? "/dashboard/calls"
+              : "/dashboard/calls?show_dupes=1"
+          }
+        />
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-border">

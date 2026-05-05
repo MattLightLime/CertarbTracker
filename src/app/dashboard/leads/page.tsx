@@ -57,6 +57,10 @@ export default async function LeadsPage({
       `first_name.ilike.${term},last_name.ilike.${term},email.ilike.${term},phone_normalized.ilike.${term}`,
     );
   }
+  // Hide cross-system duplicates by default. Add ?show_dupes=1 to surface them.
+  if ((searchParams as { show_dupes?: string }).show_dupes !== "1") {
+    query = query.eq("is_duplicate", false);
+  }
 
   const fromIdx = (page - 1) * PAGE_SIZE;
   const { data: leads, count } = await query.range(fromIdx, fromIdx + PAGE_SIZE - 1);
