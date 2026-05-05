@@ -285,10 +285,28 @@ export async function POST(req: Request) {
   }
 
   // Step 2: subscribe each user's call events to this channel.
+  // Channel was created at .../channels/Webhook (type-as-path-segment pattern),
+  // so subscriptions likely follow the same convention. Probe broadly.
   const subscriptions: Array<{ userKey: string; status: number; ok: boolean; body: string }> = [];
 
-  // Try a few candidate subscription endpoints. The first that returns 2xx wins.
   const subscriptionCandidates = (uk: string) => [
+    // Type-as-path patterns matching the channel URL convention
+    { url: `https://api.goto.com/call-events/v1/notifications/Calls/${uk}`, body: { channelId } },
+    { url: `https://api.goto.com/call-events/v1/notifications/calls/${uk}`, body: { channelId } },
+    { url: `https://api.goto.com/call-history/v1/notifications/Calls/${uk}`, body: { channelId } },
+    { url: `https://api.goto.com/call-history/v1/notifications/CallHistory/${uk}`, body: { channelId } },
+    // ChannelId in path
+    { url: `https://api.goto.com/call-events/v1/notifications/${uk}/${channelId}`, body: {} },
+    { url: `https://api.goto.com/call-history/v1/notifications/${uk}/${channelId}`, body: {} },
+    // Subscriptions resource pattern
+    { url: `https://api.goto.com/call-events/v1/subscriptions`, body: { channelId, userKey: uk, eventType: "Calls" } },
+    { url: `https://api.goto.com/call-events/v1/subscriptions`, body: { channelId, principalId: uk } },
+    { url: `https://api.goto.com/call-history/v1/subscriptions`, body: { channelId, userKey: uk } },
+    { url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`, body: { userKey: uk, eventType: "Calls" } },
+    // Reversed nesting
+    { url: `https://api.goto.com/call-events/v1/users/${uk}/notifications`, body: { channelId } },
+    { url: `https://api.goto.com/call-history/v1/users/${uk}/notifications`, body: { channelId } },
+    // Original 3 (kept for completeness)
     {
       url: `https://api.goto.com/call-events/v1/notifications/${uk}`,
       body: { channelIds: [channelId] },
@@ -303,27 +321,62 @@ export async function POST(req: Request) {
     },
   ];
 
-  for (const uk of userKeys) {
-    let success = false;
-    for (const c of subscriptionCandidates(uk)) {
-      const res = await fetch(c.url, {
-        method: "POST",
+  // Only iterate the FIRST user across ALL candidates+methods to find the right
+  // path. Once one works, fan out to remaining users using just that path+method.
+  const firstUk = userKeys[0];
+  let workingSubscriptionUrl: string | null = null;
+  let workingMethod: "POST" | "PUT" = "POST";
+  let workingBody: Record<string, unknown> = {};
+  if (firstUk) {
+    for (const c of subscriptionCandidates(firstUk)) {
+      for (const method of ["POST", "PUT"] as const) {
+        const res = await fetch(c.url, {
+          method,
+          headers: {
+            Authorization: `Bearer ${tokens.access_token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(c.body),
+        });
+        const body = await res.text();
+        subscriptions.push({
+          userKey: firstUk,
+          status: res.status,
+          ok: res.ok,
+          body: `${method} ${c.url.replace("https://api.goto.com", "")} → ${body.slice(0, 200)}`,
+        });
+        if (res.ok) {
+          workingSubscriptionUrl = c.url;
+          workingMethod = method;
+          workingBody = c.body;
+          break;
+        }
+      }
+      if (workingSubscriptionUrl) break;
+    }
+  }
+
+  // Fan out to remaining users using the discovered path
+  if (workingSubscriptionUrl) {
+    for (const uk of userKeys.slice(1)) {
+      const url = workingSubscriptionUrl.replace(firstUk, uk);
+      const body = JSON.parse(JSON.stringify(workingBody)) as Record<string, unknown>;
+      // If body has userKey/principalId, update for this user
+      for (const k of Object.keys(body)) {
+        if (typeof body[k] === "string" && body[k] === firstUk) body[k] = uk;
+      }
+      const res = await fetch(url, {
+        method: workingMethod,
         headers: {
           Authorization: `Bearer ${tokens.access_token}`,
           Accept: "application/json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(c.body),
+        body: JSON.stringify(body),
       });
-      const body = await res.text();
-      subscriptions.push({ userKey: uk, status: res.status, ok: res.ok, body: body.slice(0, 300) });
-      if (res.ok) {
-        success = true;
-        break;
-      }
-    }
-    if (!success) {
-      // Don't fail the whole setup — record and continue.
+      const text = await res.text();
+      subscriptions.push({ userKey: uk, status: res.status, ok: res.ok, body: text.slice(0, 200) });
     }
   }
 
@@ -337,6 +390,8 @@ export async function POST(req: Request) {
     error_details: {
       channelId,
       channelUrl: workingChannelUrl,
+      subscriptionUrl: workingSubscriptionUrl,
+      subscriptionMethod: workingMethod,
       webhookUrl,
       userKeys,
       subscriptions,
