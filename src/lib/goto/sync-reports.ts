@@ -37,9 +37,12 @@ export interface SyncGotoReportsResult {
 
 export async function syncGotoCallReports(
   supabase: SupabaseClient,
+  options: { backfillDays?: number } = {},
 ): Promise<SyncGotoReportsResult> {
   const until = new Date();
-  const since = await resolveSinceCursor(supabase, until);
+  const since = options.backfillDays
+    ? new Date(until.getTime() - options.backfillDays * 86_400_000)
+    : await resolveSinceCursor(supabase, until);
 
   const logId = await startSync(supabase, {
     sync_type: "goto_reports_pull",

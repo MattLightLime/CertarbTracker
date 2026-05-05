@@ -5,10 +5,8 @@ import { useRouter } from "next/navigation";
 
 interface SyncResult {
   ok?: boolean;
-  // New report-API shape:
   summaries_listed?: number;
   reports_fetched?: number;
-  // Legacy per-user shape (kept for backwards compat):
   calls_pulled?: number;
   call_records_upserted?: number;
   leads_upserted?: number;
@@ -20,11 +18,13 @@ export function GotoSyncButton() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SyncResult | null>(null);
+  const [days, setDays] = useState<number>(0);
 
   async function run() {
     setBusy(true);
     setResult(null);
-    const res = await fetch("/api/sync/goto", { method: "POST" });
+    const url = days > 0 ? `/api/sync/goto?days=${days}` : "/api/sync/goto";
+    const res = await fetch(url, { method: "POST" });
     const data: SyncResult = await res.json();
     setResult(data);
     setBusy(false);
@@ -33,14 +33,37 @@ export function GotoSyncButton() {
 
   return (
     <div className="flex flex-col gap-2">
-      <button
-        type="button"
-        onClick={run}
-        disabled={busy}
-        className="self-start rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground hover:opacity-90 disabled:opacity-50"
-      >
-        {busy ? "Syncing GoTo…" : "Sync GoTo calls now"}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={run}
+          disabled={busy}
+          className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground hover:opacity-90 disabled:opacity-50"
+        >
+          {busy
+            ? "Syncing GoTo…"
+            : days > 0
+              ? `Sync last ${days} days`
+              : "Sync GoTo calls now"}
+        </button>
+        <label className="flex items-center gap-1 text-xs text-muted-foreground">
+          <span>Range:</span>
+          <select
+            value={days}
+            onChange={(e) => setDays(Number.parseInt(e.target.value, 10))}
+            disabled={busy}
+            className="rounded border border-border bg-transparent px-1 py-0.5 text-xs"
+          >
+            <option value={0}>incremental</option>
+            <option value={1}>1 day</option>
+            <option value={3}>3 days</option>
+            <option value={7}>7 days</option>
+            <option value={14}>14 days</option>
+            <option value={30}>30 days</option>
+          </select>
+        </label>
+      </div>
+
       {result && (
         <div
           className={
@@ -52,8 +75,7 @@ export function GotoSyncButton() {
           {result.ok ? (
             <>
               Listed <strong>{result.summaries_listed ?? result.calls_pulled ?? 0}</strong> calls
-              · fetched {result.reports_fetched ?? 0} new ·
-              {" "}upserted {result.call_records_upserted ?? 0} call records,
+              · upserted {result.call_records_upserted ?? 0} call records,
               {" "}{result.leads_upserted ?? 0} leads
               {result.errors ? ` · ${result.errors} errors` : ""}
             </>
