@@ -285,48 +285,66 @@ export async function POST(req: Request) {
   }
 
   // Step 2: subscribe each user's call events to this channel.
-  // Channel was created at .../channels/Webhook (type-as-path-segment pattern),
-  // so subscriptions likely follow the same convention. Probe broadly.
+  // We confirmed /call-events/v1/subscriptions accepts POST and returns 207
+  // Multi-Status, but the empty `{}` response suggests our body shape wasn't
+  // recognized as a batch. Try array-rooted bodies and other batch shapes.
   const subscriptions: Array<{ userKey: string; status: number; ok: boolean; body: string }> = [];
 
-  const subscriptionCandidates = (uk: string) => [
-    // Type-as-path patterns matching the channel URL convention
+  const subscriptionCandidates = (uk: string): Array<{ url: string; body: unknown }> => [
+    // Array root — most likely for a 207-returning endpoint
+    {
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: [{ channelId, userKey: uk, eventType: "Calls" }],
+    },
+    {
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: [{ channelId, resourceType: "User", resourceId: uk }],
+    },
+    {
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: [{ channelId, userKey: uk }],
+    },
+    // Wrapped batch
+    {
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: { subscriptions: [{ channelId, userKey: uk, eventType: "Calls" }] },
+    },
+    {
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: { items: [{ channelId, userKey: uk, eventType: "Calls" }] },
+    },
+    // Filter-style body (older GoTo APIs use this)
+    {
+      url: `https://api.goto.com/call-events/v1/subscriptions`,
+      body: { channelId, filter: `userKey='${uk}'` },
+    },
+    // Type-as-path variants
     { url: `https://api.goto.com/call-events/v1/notifications/Calls/${uk}`, body: { channelId } },
     { url: `https://api.goto.com/call-events/v1/notifications/calls/${uk}`, body: { channelId } },
     { url: `https://api.goto.com/call-history/v1/notifications/Calls/${uk}`, body: { channelId } },
     { url: `https://api.goto.com/call-history/v1/notifications/CallHistory/${uk}`, body: { channelId } },
-    // ChannelId in path
-    { url: `https://api.goto.com/call-events/v1/notifications/${uk}/${channelId}`, body: {} },
-    { url: `https://api.goto.com/call-history/v1/notifications/${uk}/${channelId}`, body: {} },
-    // Subscriptions resource pattern
+    // call-history v1 subscriptions
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: [{ channelId, userKey: uk }],
+    },
+    {
+      url: `https://api.goto.com/call-history/v1/subscriptions`,
+      body: [{ channelId, resourceType: "User", resourceId: uk }],
+    },
+    // Channel-scoped
+    { url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`, body: [{ userKey: uk, eventType: "Calls" }] },
+    // Originals (object-root, keep for completeness)
     { url: `https://api.goto.com/call-events/v1/subscriptions`, body: { channelId, userKey: uk, eventType: "Calls" } },
-    { url: `https://api.goto.com/call-events/v1/subscriptions`, body: { channelId, principalId: uk } },
-    { url: `https://api.goto.com/call-history/v1/subscriptions`, body: { channelId, userKey: uk } },
-    { url: `https://api.goto.com/notification-channel/v1/channels/${channelId}/subscriptions`, body: { userKey: uk, eventType: "Calls" } },
-    // Reversed nesting
-    { url: `https://api.goto.com/call-events/v1/users/${uk}/notifications`, body: { channelId } },
-    { url: `https://api.goto.com/call-history/v1/users/${uk}/notifications`, body: { channelId } },
-    // Original 3 (kept for completeness)
-    {
-      url: `https://api.goto.com/call-events/v1/notifications/${uk}`,
-      body: { channelIds: [channelId] },
-    },
-    {
-      url: `https://api.goto.com/call-events/v1/notifications/${uk}/calls`,
-      body: { channelIds: [channelId] },
-    },
-    {
-      url: `https://api.goto.com/call-history/v1/notifications/${uk}`,
-      body: { channelIds: [channelId] },
-    },
   ];
 
   // Only iterate the FIRST user across ALL candidates+methods to find the right
-  // path. Once one works, fan out to remaining users using just that path+method.
+  // path. Once one works AND a follow-up GET confirms a real subscription
+  // exists, fan out to remaining users.
   const firstUk = userKeys[0];
   let workingSubscriptionUrl: string | null = null;
   let workingMethod: "POST" | "PUT" = "POST";
-  let workingBody: Record<string, unknown> = {};
+  let workingBody: unknown = {};
   if (firstUk) {
     for (const c of subscriptionCandidates(firstUk)) {
       for (const method of ["POST", "PUT"] as const) {
@@ -340,13 +358,18 @@ export async function POST(req: Request) {
           body: JSON.stringify(c.body),
         });
         const body = await res.text();
+        // 207 with empty body = silent noop. Treat as failure.
+        const isRealSuccess =
+          res.ok &&
+          res.status !== 207 ||
+          (res.status === 207 && body.length > 5 && body !== "{}\n" && body !== "{}");
         subscriptions.push({
           userKey: firstUk,
           status: res.status,
-          ok: res.ok,
+          ok: !!isRealSuccess,
           body: `${method} ${c.url.replace("https://api.goto.com", "")} → ${body.slice(0, 200)}`,
         });
-        if (res.ok) {
+        if (isRealSuccess) {
           workingSubscriptionUrl = c.url;
           workingMethod = method;
           workingBody = c.body;
@@ -357,15 +380,60 @@ export async function POST(req: Request) {
     }
   }
 
+  // Verification GET — list subscriptions and confirm at least one exists
+  // tied to our channel. If GET returns nothing, we silently failed.
+  let subscriptionsListedCount = 0;
+  if (workingSubscriptionUrl) {
+    try {
+      const verifyRes = await fetch(`https://api.goto.com/call-events/v1/subscriptions`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${tokens.access_token}`, Accept: "application/json" },
+      });
+      const verifyText = await verifyRes.text();
+      try {
+        const data = JSON.parse(verifyText);
+        const items = Array.isArray(data) ? data : data.items ?? data.subscriptions ?? data.results ?? [];
+        if (Array.isArray(items)) {
+          subscriptionsListedCount = items.filter(
+            (i: { channelId?: string }) => i?.channelId === channelId,
+          ).length;
+        }
+      } catch {
+        /* not JSON, ignore */
+      }
+      subscriptions.push({
+        userKey: "_verify",
+        status: verifyRes.status,
+        ok: subscriptionsListedCount > 0,
+        body: `GET /call-events/v1/subscriptions → listed ${subscriptionsListedCount} for channel ${channelId.slice(0, 12)}…`,
+      });
+    } catch {
+      /* swallow */
+    }
+
+    // If verification shows 0 subscriptions, our success was a false positive.
+    if (subscriptionsListedCount === 0) workingSubscriptionUrl = null;
+  }
+
   // Fan out to remaining users using the discovered path
   if (workingSubscriptionUrl) {
     for (const uk of userKeys.slice(1)) {
       const url = workingSubscriptionUrl.replace(firstUk, uk);
-      const body = JSON.parse(JSON.stringify(workingBody)) as Record<string, unknown>;
-      // If body has userKey/principalId, update for this user
-      for (const k of Object.keys(body)) {
-        if (typeof body[k] === "string" && body[k] === firstUk) body[k] = uk;
-      }
+      // Deep-clone body and substitute firstUk → uk in any string field/array.
+      const cloned = JSON.parse(JSON.stringify(workingBody));
+      const substitute = (v: unknown): unknown => {
+        if (typeof v === "string") return v === firstUk ? uk : v;
+        if (Array.isArray(v)) return v.map(substitute);
+        if (v && typeof v === "object") {
+          const out: Record<string, unknown> = {};
+          for (const [k, vv] of Object.entries(v as Record<string, unknown>)) {
+            out[k] = substitute(vv);
+          }
+          return out;
+        }
+        return v;
+      };
+      const body = substitute(cloned);
       const res = await fetch(url, {
         method: workingMethod,
         headers: {
