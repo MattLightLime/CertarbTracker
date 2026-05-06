@@ -2,6 +2,7 @@ import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { MissedCallRow, type MissedCall } from "@/components/MissedCallRow";
 import { timezoneAbbreviation } from "@/lib/utils/datetime";
+import { EXCLUDED_PHONES_FILTER } from "@/lib/utils/excluded-phones";
 
 export const dynamic = "force-dynamic";
 
@@ -10,11 +11,6 @@ interface SearchParams {
 }
 
 const WINDOW_HOURS = 72;
-
-// Phones (normalized 10-digit) hidden from the followup queue — matched
-// against EITHER the caller's number OR the tracking number called. Mirror
-// of the EXCLUDED_PHONES list on /dashboard/calls.
-const EXCLUDED_PHONES = ["9377663911", "4048733636"];
 
 export default async function ReviewPage({
   searchParams,
@@ -42,10 +38,9 @@ export default async function ReviewPage({
     query = query.eq("handled", showHandled);
   }
 
-  const excludeList = `(${EXCLUDED_PHONES.join(",")})`;
   query = query
-    .not("caller_phone_normalized", "in", excludeList)
-    .not("tracking_number", "in", excludeList);
+    .not("caller_phone_normalized", "in", EXCLUDED_PHONES_FILTER)
+    .not("tracking_number", "in", EXCLUDED_PHONES_FILTER);
 
   const { data: rows } = await query;
 

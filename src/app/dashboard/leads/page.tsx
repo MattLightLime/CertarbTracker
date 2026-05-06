@@ -2,6 +2,7 @@ import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
 import { formatDate } from "@/lib/utils/datetime";
+import { EXCLUDED_PHONES_FILTER } from "@/lib/utils/excluded-phones";
 import { LeadsFilterBar } from "@/components/LeadsFilterBar";
 
 export const dynamic = "force-dynamic";
@@ -61,6 +62,8 @@ export default async function LeadsPage({
   if ((searchParams as { show_dupes?: string }).show_dupes !== "1") {
     query = query.eq("is_duplicate", false);
   }
+
+  query = query.not("phone_normalized", "in", EXCLUDED_PHONES_FILTER);
 
   const fromIdx = (page - 1) * PAGE_SIZE;
   const { data: leads, count } = await query.range(fromIdx, fromIdx + PAGE_SIZE - 1);

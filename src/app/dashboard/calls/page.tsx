@@ -1,6 +1,7 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
 import { formatDate, formatTime, timezoneAbbreviation } from "@/lib/utils/datetime";
+import { EXCLUDED_PHONES_FILTER } from "@/lib/utils/excluded-phones";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -15,11 +16,6 @@ interface SearchParams {
 }
 
 const PAGE_SIZE = 100;
-
-// Phones (normalized 10-digit) hidden by default — matched against EITHER
-// the caller's number OR the tracking number called, so calls in either
-// direction are filtered. show_excluded=1 surfaces them.
-const EXCLUDED_PHONES = ["9377663911", "4048733636"];
 
 // Lead source slugs hidden from the filter button row (still usable via ?source=).
 const HIDDEN_SOURCE_SLUGS = new Set(["homepros_magazine"]);
@@ -60,10 +56,9 @@ export default async function CallsPage({
     query = query.eq("is_duplicate", false);
   }
   if (searchParams.show_excluded !== "1") {
-    const excludeList = `(${EXCLUDED_PHONES.join(",")})`;
     query = query
-      .not("caller_phone_normalized", "in", excludeList)
-      .not("tracking_number", "in", excludeList);
+      .not("caller_phone_normalized", "in", EXCLUDED_PHONES_FILTER)
+      .not("tracking_number", "in", EXCLUDED_PHONES_FILTER);
   }
 
   const fromIdx = (page - 1) * PAGE_SIZE;
