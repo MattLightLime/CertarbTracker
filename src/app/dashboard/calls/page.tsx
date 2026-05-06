@@ -16,9 +16,10 @@ interface SearchParams {
 
 const PAGE_SIZE = 100;
 
-// Caller phones (normalized 10-digit) hidden by default — known repeat
-// callers we don't want polluting the inbound list. show_excluded=1 surfaces them.
-const EXCLUDED_CALLER_PHONES = ["9377663911", "4048733636"];
+// Phones (normalized 10-digit) hidden by default — matched against EITHER
+// the caller's number OR the tracking number called, so calls in either
+// direction are filtered. show_excluded=1 surfaces them.
+const EXCLUDED_PHONES = ["9377663911", "4048733636"];
 
 // Lead source slugs hidden from the filter button row (still usable via ?source=).
 const HIDDEN_SOURCE_SLUGS = new Set(["homepros_magazine"]);
@@ -59,11 +60,10 @@ export default async function CallsPage({
     query = query.eq("is_duplicate", false);
   }
   if (searchParams.show_excluded !== "1") {
-    query = query.not(
-      "caller_phone_normalized",
-      "in",
-      `(${EXCLUDED_CALLER_PHONES.join(",")})`,
-    );
+    const excludeList = `(${EXCLUDED_PHONES.join(",")})`;
+    query = query
+      .not("caller_phone_normalized", "in", excludeList)
+      .not("tracking_number", "in", excludeList);
   }
 
   const fromIdx = (page - 1) * PAGE_SIZE;
