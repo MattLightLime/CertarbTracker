@@ -11,6 +11,11 @@ interface SearchParams {
 
 const WINDOW_HOURS = 72;
 
+// Phones (normalized 10-digit) hidden from the followup queue — matched
+// against EITHER the caller's number OR the tracking number called. Mirror
+// of the EXCLUDED_PHONES list on /dashboard/calls.
+const EXCLUDED_PHONES = ["9377663911", "4048733636"];
+
 export default async function ReviewPage({
   searchParams,
 }: {
@@ -36,6 +41,11 @@ export default async function ReviewPage({
   if (!showAll) {
     query = query.eq("handled", showHandled);
   }
+
+  const excludeList = `(${EXCLUDED_PHONES.join(",")})`;
+  query = query
+    .not("caller_phone_normalized", "in", excludeList)
+    .not("tracking_number", "in", excludeList);
 
   const { data: rows } = await query;
 
