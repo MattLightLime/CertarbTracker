@@ -116,7 +116,7 @@ export async function dedupeCallRecords(
     const { data: callrailLeads } = await supabase
       .from("leads")
       .select("id, phone_normalized, lead_date")
-      .eq("ingestion_source", "callrail")
+      .in("ingestion_source", ["callrail", "callrail_webhook"])
       .gte("lead_date", sinceIso)
       .not("phone_normalized", "is", null)
       .limit(20000);
@@ -129,7 +129,7 @@ export async function dedupeCallRecords(
     const { data: gotoLeads } = await supabase
       .from("leads")
       .select("id, phone_normalized, is_duplicate, external_id")
-      .eq("ingestion_source", "goto_api")
+      .in("ingestion_source", ["goto_api", "goto_webhook"])
       .in("external_id", gotoExternalIdsToDedupe);
 
     for (const l of gotoLeads ?? []) {
