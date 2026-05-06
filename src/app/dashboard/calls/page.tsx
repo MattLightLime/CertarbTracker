@@ -11,9 +11,17 @@ interface SearchParams {
   result?: string;
   first_time?: string;
   show_dupes?: string;
+  show_excluded?: string;
 }
 
 const PAGE_SIZE = 100;
+
+// Caller phones (normalized 10-digit) hidden by default — known repeat
+// callers we don't want polluting the inbound list. show_excluded=1 surfaces them.
+const EXCLUDED_CALLER_PHONES = ["9377663911", "4048733636"];
+
+// Lead source slugs hidden from the filter button row (still usable via ?source=).
+const HIDDEN_SOURCE_SLUGS = new Set(["homepros_magazine"]);
 
 export default async function CallsPage({
   searchParams,
@@ -50,6 +58,13 @@ export default async function CallsPage({
   if (searchParams.show_dupes !== "1") {
     query = query.eq("is_duplicate", false);
   }
+  if (searchParams.show_excluded !== "1") {
+    query = query.not(
+      "caller_phone_normalized",
+      "in",
+      `(${EXCLUDED_CALLER_PHONES.join(",")})`,
+    );
+  }
 
   const fromIdx = (page - 1) * PAGE_SIZE;
   const { data: calls, count } = await query.range(fromIdx, fromIdx + PAGE_SIZE - 1);
@@ -69,14 +84,16 @@ export default async function CallsPage({
 
       <div className="flex flex-wrap gap-2 text-sm">
         <FilterLink label="All" active={!searchParams.source && !searchParams.result && !searchParams.first_time} href="/dashboard/calls" />
-        {(sources ?? []).map((s) => (
-          <FilterLink
-            key={s.slug}
-            label={s.display_name}
-            active={searchParams.source === s.slug}
-            href={`/dashboard/calls?source=${s.slug}`}
-          />
-        ))}
+        {(sources ?? [])
+          .filter((s) => !HIDDEN_SOURCE_SLUGS.has(s.slug))
+          .map((s) => (
+            <FilterLink
+              key={s.slug}
+              label={s.display_name}
+              active={searchParams.source === s.slug}
+              href={`/dashboard/calls?source=${s.slug}`}
+            />
+          ))}
         <span className="ml-2 border-l border-border pl-2"></span>
         <FilterLink label="Answered" active={searchParams.result === "answered"} href="/dashboard/calls?result=answered" />
         <FilterLink label="Missed" active={searchParams.result === "missed"} href="/dashboard/calls?result=missed" />
@@ -89,6 +106,15 @@ export default async function CallsPage({
             searchParams.show_dupes === "1"
               ? "/dashboard/calls"
               : "/dashboard/calls?show_dupes=1"
+          }
+        />
+        <FilterLink
+          label={searchParams.show_excluded === "1" ? "Hide excluded callers" : "Show excluded callers"}
+          active={searchParams.show_excluded === "1"}
+          href={
+            searchParams.show_excluded === "1"
+              ? "/dashboard/calls"
+              : "/dashboard/calls?show_excluded=1"
           }
         />
       </div>
