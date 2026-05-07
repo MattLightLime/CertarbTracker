@@ -2,8 +2,14 @@ import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
 import { formatDate } from "@/lib/utils/datetime";
-import { EXCLUDED_PHONES_FILTER } from "@/lib/utils/excluded-phones";
 import { LeadsFilterBar } from "@/components/LeadsFilterBar";
+
+interface TrackingBreakdownEntry {
+  tracking_number: string;
+  label: string | null;
+  count: number;
+  first_at: string;
+}
 
 export const dynamic = "force-dynamic";
 
@@ -34,9 +40,9 @@ export default async function LeadsPage({
     .order("display_name");
 
   let query = supabase
-    .from("leads")
+    .from("v_leads_with_tracking")
     .select(
-      "id, first_name, last_name, phone_normalized, email, market, status, lead_date, ingestion_source, lead_sources:lead_source_id(slug,display_name)",
+      "id, first_name, last_name, phone_normalized, email, market, status, lead_date, ingestion_source, contact_count, last_contact_at, tracking_breakdown, lead_sources:lead_source_id(slug,display_name)",
       { count: "exact" },
     )
     .order("lead_date", { ascending: false });
@@ -62,8 +68,7 @@ export default async function LeadsPage({
   if ((searchParams as { show_dupes?: string }).show_dupes !== "1") {
     query = query.eq("is_duplicate", false);
   }
-
-  query = query.not("phone_normalized", "in", EXCLUDED_PHONES_FILTER);
+  // Excluded phones are filtered by the view itself (v_leads_with_tracking).
 
   const fromIdx = (page - 1) * PAGE_SIZE;
   const { data: leads, count } = await query.range(fromIdx, fromIdx + PAGE_SIZE - 1);
@@ -87,6 +92,7 @@ export default async function LeadsPage({
               <th className="px-3 py-2">Phone</th>
               <th className="px-3 py-2">Email</th>
               <th className="px-3 py-2">Source</th>
+              <th className="px-3 py-2">Numbers contacted</th>
               <th className="px-3 py-2">Market</th>
               <th className="px-3 py-2">Status</th>
               <th className="px-3 py-2">Ingestion</th>
@@ -95,6 +101,7 @@ export default async function LeadsPage({
           <tbody>
             {(leads ?? []).map((l) => {
               const src = (l as unknown as { lead_sources?: { display_name?: string } | null }).lead_sources;
+              const breakdown = ((l as unknown as { tracking_breakdown?: TrackingBreakdownEntry[] }).tracking_breakdown ?? []);
               return (
                 <tr key={l.id} className="border-t border-border hover:bg-muted/40">
                   <td className="px-3 py-2 text-xs text-muted-foreground">
@@ -110,6 +117,9 @@ export default async function LeadsPage({
                   <td className="px-3 py-2 text-xs">
                     {src?.display_name ?? <span className="text-muted-foreground">unattributed</span>}
                   </td>
+                  <td className="px-3 py-2 text-xs">
+                    <TrackingBreakdown entries={breakdown} />
+                  </td>
                   <td className="px-3 py-2 text-xs">{l.market ?? "—"}</td>
                   <td className="px-3 py-2">
                     <span className="rounded-full bg-muted px-2 py-0.5 text-xs">{l.status}</span>
@@ -120,7 +130,7 @@ export default async function LeadsPage({
             })}
             {(!leads || leads.length === 0) && (
               <tr>
-                <td colSpan={8} className="px-3 py-12 text-center text-muted-foreground">
+                <td colSpan={9} className="px-3 py-12 text-center text-muted-foreground">
                   No leads yet. Real-time ingestion lands here as soon as Phase 3 webhooks are wired up.
                 </td>
               </tr>
@@ -136,6 +146,24 @@ export default async function LeadsPage({
           searchParams={searchParams}
         />
       )}
+    </div>
+  );
+}
+
+function TrackingBreakdown({ entries }: { entries: TrackingBreakdownEntry[] }) {
+  if (!entries || entries.length === 0) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  return (
+    <div className="flex flex-col gap-0.5">
+      {entries.map((e, i) => (
+        <span key={e.tracking_number} className={i === 0 ? "font-medium" : ""}>
+          {formatPhone(e.tracking_number) || e.tracking_number}
+          {e.label ? ` · ${e.label}` : ""}
+          {e.count > 1 ? ` (${e.count})` : ""}
+          {i === 0 && entries.length > 1 ? <span className="ml-1 text-muted-foreground">(orig.)</span> : null}
+        </span>
+      ))}
     </div>
   );
 }

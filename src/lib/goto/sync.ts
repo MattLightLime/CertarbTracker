@@ -228,28 +228,26 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
       const [first, ...rest] = (externalName ?? "").trim().split(/\s+/);
       const last = rest.join(" ") || null;
 
-      const { error: leadErr } = await supabase.from("leads").upsert(
-        {
-          first_name: first || null,
-          last_name: last,
-          phone_normalized: externalNorm,
-          phone_raw: externalRaw,
-          lead_source_id: sourceId,
-          source_raw: participants ?? ownerPhoneNorm ?? null,
-          market: deriveMarket(call),
-          status: "new",
-          lead_date: callDate,
-          ingestion_source: "goto_api",
-          external_id: externalId,
-          raw_data: call as unknown as Record<string, unknown>,
-          city: call.callerCity ?? null,
-          state: call.callerState ?? null,
-          call_duration_sec: durationSec,
-        },
-        { onConflict: "ingestion_source,external_id" },
-      );
+      const { data: leadId, error: leadErr } = await supabase.rpc("upsert_lead_by_phone", {
+        p_phone: externalNorm,
+        p_phone_raw: externalRaw,
+        p_first_name: first || null,
+        p_last_name: last,
+        p_email: null,
+        p_lead_source_id: sourceId,
+        p_source_raw: participants ?? ownerPhoneNorm ?? null,
+        p_market: deriveMarket(call),
+        p_lead_date: callDate,
+        p_ingestion_source: "goto_api",
+        p_external_id: externalId,
+        p_raw_data: call as unknown as Record<string, unknown>,
+        p_city: call.callerCity ?? null,
+        p_state: call.callerState ?? null,
+        p_zip: null,
+        p_call_duration_sec: durationSec,
+      });
       if (leadErr) errors += 1;
-      else leadsUpserted += 1;
+      else if (leadId) leadsUpserted += 1;
     }
   }
 

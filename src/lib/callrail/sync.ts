@@ -282,27 +282,26 @@ export async function syncCallRailCalls(
       const callerName = c.customer_name ?? "";
       const [first, ...rest] = callerName.trim().split(/\s+/);
       const last = rest.join(" ") || null;
-      const { error: leadErr } = await supabase.from("leads").upsert(
-        {
-          first_name: first || null,
-          last_name: last,
-          phone_normalized: callerNorm,
-          phone_raw: c.customer_phone_number,
-          lead_source_id: sourceId,
-          source_raw: c.source_name ?? c.source ?? c.campaign ?? null,
-          status: "new",
-          lead_date: c.start_time,
-          ingestion_source: "callrail",
-          external_id: c.id,
-          raw_data: c as unknown as Record<string, unknown>,
-          city: c.customer_city,
-          state: c.customer_state,
-          call_duration_sec: c.duration,
-        },
-        { onConflict: "ingestion_source,external_id" },
-      );
+      const { data: leadId, error: leadErr } = await supabase.rpc("upsert_lead_by_phone", {
+        p_phone: callerNorm,
+        p_phone_raw: c.customer_phone_number,
+        p_first_name: first || null,
+        p_last_name: last,
+        p_email: null,
+        p_lead_source_id: sourceId,
+        p_source_raw: c.source_name ?? c.source ?? c.campaign ?? null,
+        p_market: null,
+        p_lead_date: c.start_time,
+        p_ingestion_source: "callrail",
+        p_external_id: c.id,
+        p_raw_data: c as unknown as Record<string, unknown>,
+        p_city: c.customer_city,
+        p_state: c.customer_state,
+        p_zip: null,
+        p_call_duration_sec: c.duration,
+      });
       if (leadErr) errors += 1;
-      else leadsUpserted += 1;
+      else if (leadId) leadsUpserted += 1;
     }
   }
 

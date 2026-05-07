@@ -1,8 +1,23 @@
-// 10-digit normalized phones suppressed from inbound dashboards. Currently
-// ALBERT's two tracking numbers — calls in either direction (caller side or
-// tracking-number side) and any leads with these phones get hidden so they
-// don't pollute /dashboard/calls, /dashboard/review, /dashboard/leads.
-export const EXCLUDED_PHONES = ["9377663911", "4048733636"];
+// Excluded phones live in the public.excluded_phones table — managed via
+// Supabase, no code change to add or remove a number. Dashboard pages call
+// loadExcludedPhones() at request time and apply the resulting PostgREST
+// filter to their queries. Sync paths use the upsert_lead_by_phone() RPC,
+// which checks the same table server-side and skips lead creation when the
+// phone matches.
+import type { SupabaseClient } from "@supabase/supabase-js";
 
-// Pre-formatted PostgREST `in` clause. Use with `.not(col, "in", EXCLUDED_PHONES_FILTER)`.
-export const EXCLUDED_PHONES_FILTER = `(${EXCLUDED_PHONES.join(",")})`;
+export async function loadExcludedPhones(supabase: SupabaseClient): Promise<string[]> {
+  const { data } = await supabase
+    .from("excluded_phones")
+    .select("phone_normalized");
+  return (data ?? [])
+    .map((r) => r.phone_normalized as string | null)
+    .filter((p): p is string => !!p);
+}
+
+// PostgREST `in` clause; returns null when the list is empty so callers can
+// skip applying the filter (an empty `()` is rejected by PostgREST).
+export function excludedPhonesFilter(phones: string[]): string | null {
+  if (phones.length === 0) return null;
+  return `(${phones.join(",")})`;
+}

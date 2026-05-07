@@ -10,7 +10,9 @@
  *   - call_date within ±120 seconds
  *
  * Records aren't deleted — both stay queryable for forensics. The UI
- * filters is_duplicate=false by default.
+ * filters is_duplicate=false by default. Leads are now unique per phone
+ * (write-side dedupe in the upsert_lead_by_phone RPC) so this routine no
+ * longer needs to walk the leads table.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -18,7 +20,6 @@ const TIME_WINDOW_SECONDS = 120;
 
 export interface DedupeResult {
   call_records_marked: number;
-  leads_marked: number;
 }
 
 /**
@@ -72,24 +73,22 @@ export async function dedupeCallRecords(
 
   // For each GoTo row, find the closest CallRail row by phone within window.
   const callMarkings: Array<{ id: string; duplicate_of_id: string }> = [];
-  const gotoExternalIdsToDedupe: string[] = [];
   for (const g of goto ?? []) {
     if (!g.caller_phone_normalized || !g.call_date) continue;
     if (g.is_duplicate) continue; // already flagged
     const candidates = callrailByPhone.get(g.caller_phone_normalized) ?? [];
     const gTs = new Date(g.call_date).getTime();
-    let best: { id: string; deltaMs: number; external_id: string } | null = null;
+    let best: { id: string; deltaMs: number } | null = null;
     for (const cr of candidates) {
       const delta = Math.abs(gTs - cr.ts);
       if (delta <= TIME_WINDOW_SECONDS * 1000) {
         if (!best || delta < best.deltaMs) {
-          best = { id: cr.id, deltaMs: delta, external_id: cr.external_id };
+          best = { id: cr.id, deltaMs: delta };
         }
       }
     }
     if (best) {
       callMarkings.push({ id: g.id, duplicate_of_id: best.id });
-      if (g.external_id) gotoExternalIdsToDedupe.push(g.external_id);
     }
   }
 
@@ -106,43 +105,5 @@ export async function dedupeCallRecords(
     }
   }
 
-  // Mark the corresponding leads as duplicates too. Leads use external_id =
-  // the call's external_id; the lead's ingestion_source identifies the source
-  // system. Find each goto_api lead with a matching external_id from above
-  // and link to the callrail lead with the same caller phone.
-  let leadsMarked = 0;
-  if (gotoExternalIdsToDedupe.length > 0) {
-    const phoneToCallrailLeadId = new Map<string, string>();
-    const { data: callrailLeads } = await supabase
-      .from("leads")
-      .select("id, phone_normalized, lead_date")
-      .in("ingestion_source", ["callrail", "callrail_webhook"])
-      .gte("lead_date", sinceIso)
-      .not("phone_normalized", "is", null)
-      .limit(20000);
-    for (const l of callrailLeads ?? []) {
-      if (l.phone_normalized && !phoneToCallrailLeadId.has(l.phone_normalized)) {
-        phoneToCallrailLeadId.set(l.phone_normalized, l.id);
-      }
-    }
-
-    const { data: gotoLeads } = await supabase
-      .from("leads")
-      .select("id, phone_normalized, is_duplicate, external_id")
-      .in("ingestion_source", ["goto_api", "goto_webhook"])
-      .in("external_id", gotoExternalIdsToDedupe);
-
-    for (const l of gotoLeads ?? []) {
-      if (!l.phone_normalized || l.is_duplicate) continue;
-      const target = phoneToCallrailLeadId.get(l.phone_normalized);
-      if (!target) continue;
-      const { error } = await supabase
-        .from("leads")
-        .update({ is_duplicate: true, duplicate_of_id: target })
-        .eq("id", l.id);
-      if (!error) leadsMarked += 1;
-    }
-  }
-
-  return { call_records_marked: callRecordsMarked, leads_marked: leadsMarked };
+  return { call_records_marked: callRecordsMarked };
 }

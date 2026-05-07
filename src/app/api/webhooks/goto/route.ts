@@ -248,27 +248,29 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: crErr.message }, { status: 500 });
   }
 
-  // Lead upsert (inbound only with valid phone)
+  // Lead upsert (inbound only with valid phone). RPC handles dedupe + skips
+  // excluded phones (call_record stays, lead is not created).
   if (isInbound && externalNorm) {
     const [first, ...rest] = (callerName ?? "").trim().split(/\s+/);
     const last = rest.join(" ") || null;
-    await supabase.from("leads").upsert(
-      {
-        first_name: first || null,
-        last_name: last,
-        phone_normalized: externalNorm,
-        phone_raw: externalRaw,
-        lead_source_id: sourceId,
-        source_raw: trackingLabel ?? trackingNorm ?? null,
-        status: "new",
-        lead_date: startTime,
-        ingestion_source: "goto_webhook",
-        external_id: externalId,
-        raw_data: payload as Record<string, unknown>,
-        call_duration_sec: durationSec,
-      },
-      { onConflict: "ingestion_source,external_id" },
-    );
+    await supabase.rpc("upsert_lead_by_phone", {
+      p_phone: externalNorm,
+      p_phone_raw: externalRaw,
+      p_first_name: first || null,
+      p_last_name: last,
+      p_email: null,
+      p_lead_source_id: sourceId,
+      p_source_raw: trackingLabel ?? trackingNorm ?? null,
+      p_market: null,
+      p_lead_date: startTime,
+      p_ingestion_source: "goto_webhook",
+      p_external_id: externalId,
+      p_raw_data: payload as Record<string, unknown>,
+      p_city: null,
+      p_state: null,
+      p_zip: null,
+      p_call_duration_sec: durationSec,
+    });
   }
 
   return NextResponse.json({ ok: true, external_id: externalId });

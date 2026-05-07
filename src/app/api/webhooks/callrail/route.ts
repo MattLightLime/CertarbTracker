@@ -110,34 +110,31 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: crErr.message }, { status: 500 });
   }
 
-  // 2. Upsert a lead. Skip the lead if no caller phone (can't dedupe).
+  // 2. Upsert a lead via the dedupe/exclusion RPC. Returns null when the
+  //    phone is on the excluded list (call_record stays, lead is skipped).
   if (caller) {
     const callerName: string = payload.callername ?? payload.customer_name ?? "";
     const [first, ...rest] = callerName.trim().split(/\s+/);
     const last = rest.join(" ") || null;
 
-    const { error: leadErr } = await supabase.from("leads").upsert(
-      {
-        first_name: first || null,
-        last_name: last,
-        phone_normalized: caller,
-        phone_raw: callerRaw,
-        email: payload.customer_email ?? null,
-        lead_source_id,
-        source_raw: tracking,
-        market: deriveMarket(payload),
-        status: "new",
-        lead_date: callDate,
-        ingestion_source: "callrail_webhook",
-        external_id: callId,
-        raw_data: payload,
-        city: payload.callercity ?? null,
-        state: payload.callerstate ?? null,
-        zip: payload.callerzip ?? null,
-        call_duration_sec: duration,
-      },
-      { onConflict: "ingestion_source,external_id" },
-    );
+    const { error: leadErr } = await supabase.rpc("upsert_lead_by_phone", {
+      p_phone: caller,
+      p_phone_raw: callerRaw,
+      p_first_name: first || null,
+      p_last_name: last,
+      p_email: payload.customer_email ?? null,
+      p_lead_source_id: lead_source_id,
+      p_source_raw: tracking,
+      p_market: deriveMarket(payload),
+      p_lead_date: callDate,
+      p_ingestion_source: "callrail_webhook",
+      p_external_id: callId,
+      p_raw_data: payload,
+      p_city: payload.callercity ?? null,
+      p_state: payload.callerstate ?? null,
+      p_zip: payload.callerzip ?? null,
+      p_call_duration_sec: duration,
+    });
     if (leadErr) {
       return NextResponse.json({ error: leadErr.message }, { status: 500 });
     }

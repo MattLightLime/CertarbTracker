@@ -2,7 +2,7 @@ import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { MissedCallRow, type MissedCall } from "@/components/MissedCallRow";
 import { timezoneAbbreviation } from "@/lib/utils/datetime";
-import { EXCLUDED_PHONES_FILTER } from "@/lib/utils/excluded-phones";
+import { excludedPhonesFilter, loadExcludedPhones } from "@/lib/utils/excluded-phones";
 
 export const dynamic = "force-dynamic";
 
@@ -38,9 +38,12 @@ export default async function ReviewPage({
     query = query.eq("handled", showHandled);
   }
 
-  query = query
-    .not("caller_phone_normalized", "in", EXCLUDED_PHONES_FILTER)
-    .not("tracking_number", "in", EXCLUDED_PHONES_FILTER);
+  const excludedFilter = excludedPhonesFilter(await loadExcludedPhones(supabase));
+  if (excludedFilter) {
+    query = query
+      .not("caller_phone_normalized", "in", excludedFilter)
+      .not("tracking_number", "in", excludedFilter);
+  }
 
   const { data: rows } = await query;
 
