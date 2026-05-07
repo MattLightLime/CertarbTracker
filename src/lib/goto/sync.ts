@@ -13,6 +13,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizePhone } from "@/lib/utils/phone";
 import { gotoLabelToSourceSlug } from "@/lib/utils/goto-labels";
 import { finishSync, startSync } from "@/lib/sync/log";
+import { dedupeCallRecords } from "@/lib/dedupe/calls";
 import { getGotoAccessToken } from "./auth";
 import { flattenParticipants, getGotoUserInfo, pullGotoCalls, type RawGotoCall } from "./calls";
 
@@ -250,6 +251,13 @@ export async function syncGotoCalls(supabase: SupabaseClient): Promise<SyncGotoR
       else if (leadId) leadsUpserted += 1;
     }
   }
+
+  // Run cross-system + within-source dedupe so leg-duplicates (one logical
+  // call recorded as multiple records) get is_duplicate=true. Failure here
+  // shouldn't fail the sync.
+  await dedupeCallRecords(supabase, { sinceHours: 24 * 14 }).catch(() => {
+    /* dedupe failure shouldn't fail the sync */
+  });
 
   const status = errors > 0 ? "partial" : "completed";
   await finishSync(supabase, logId, status, {
