@@ -201,23 +201,30 @@ export async function syncGotoCallReports(
     if (p.isInbound && customerPhoneNorm) {
       const [first, ...rest] = (p.customerName ?? "").trim().split(/\s+/);
       const last = rest.join(" ") || null;
-      const { error: leadErr } = await supabase.from("leads").upsert(
-        {
-          first_name: first || null,
-          last_name: last,
-          phone_normalized: customerPhoneNorm,
-          phone_raw: p.customerPhone,
-          lead_source_id: sourceId,
-          source_raw: trackingLabel ?? trackingNorm ?? null,
-          status: "new",
-          lead_date: p.callDate,
-          ingestion_source: "goto_api",
-          external_id: p.conversationSpaceId,
-          raw_data: { ...p } as unknown as Record<string, unknown>,
-          call_duration_sec: p.durationSec,
-        },
-        { onConflict: "ingestion_source,external_id" },
-      );
+      // Use the dedupe RPC — direct `leads.upsert` keyed on
+      // (ingestion_source, external_id) ignores the unique constraint on
+      // phone_normalized added by the dedupe migration, which causes 23505
+      // duplicate-key failures on every repeat caller. The RPC handles dedupe
+      // (increment contact_count + last_contact_at on existing row) and skips
+      // excluded phones server-side, returning null in that case.
+      const { data: leadId, error: leadErr } = await supabase.rpc("upsert_lead_by_phone", {
+        p_phone: customerPhoneNorm,
+        p_phone_raw: p.customerPhone,
+        p_first_name: first || null,
+        p_last_name: last,
+        p_email: null,
+        p_lead_source_id: sourceId,
+        p_source_raw: trackingLabel ?? trackingNorm ?? null,
+        p_market: null,
+        p_lead_date: p.callDate,
+        p_ingestion_source: "goto_api",
+        p_external_id: p.conversationSpaceId,
+        p_raw_data: { ...p } as unknown as Record<string, unknown>,
+        p_city: null,
+        p_state: null,
+        p_zip: null,
+        p_call_duration_sec: p.durationSec,
+      });
       if (leadErr) {
         errors += 1;
         if (!firstError) {
@@ -227,7 +234,7 @@ export async function syncGotoCallReports(
             external_id: p.conversationSpaceId,
           };
         }
-      } else {
+      } else if (leadId) {
         leadsUpserted += 1;
       }
     }
