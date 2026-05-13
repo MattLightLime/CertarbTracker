@@ -1,6 +1,7 @@
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
+import { GotoTextSyncButton } from "@/components/GotoTextSyncButton";
 import { CallRailSyncButton } from "@/components/CallRailSyncButton";
 import { formatDateTime } from "@/lib/utils/datetime";
 
@@ -67,6 +68,18 @@ export default async function ImportPage() {
           manual pull; the dropdown lets you backfill up to 30 days at once.
         </p>
         <GotoSyncButton />
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">GoTo Connect text sync</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Pulls SMS/MMS history from GoTo via{" "}
+          <code className="rounded bg-muted px-1 py-0.5">/messaging/v1/messages</code>. Real-time
+          delivery already happens via the existing GoTo webhook; this is a safety-net /
+          backfill button. Idempotent on the message id, so re-running is safe.
+          Backfill up to 30 days.
+        </p>
+        <GotoTextSyncButton />
       </section>
 
       <section className="rounded-lg border border-border p-6">
