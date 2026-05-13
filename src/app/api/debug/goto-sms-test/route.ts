@@ -11,15 +11,20 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/debug/goto-sms-test
  *
- * Diagnostic: takes the first owner number we have on file and the first
- * known contact phone, then fires GET /messaging/v1/messages with the
- * contact encoded in several different formats. Returns every response
- * verbatim so we can see which (if any) GoTo accepts.
+ * Diagnostic: probes several GoTo messaging endpoints + multiple owner
+ * numbers to see what (if anything) returns 2xx. Returns every response
+ * verbatim. First confirmed 2xx tells us:
+ *   - which endpoint to use
+ *   - whether the OAuth token has messaging scope
+ *   - whether any of our GoTo lines are SMS-enabled
  *
- * Query overrides (all optional):
- *   ?owner=+16291234567   — override the owner phone (uses raw input as-is)
- *   ?contact=6155551234   — override the contact phone (normalized internally
- *                            then re-formatted per attempt)
+ * Query overrides:
+ *   ?owner=+1...    — force a specific owner phone
+ *   ?contact=...    — force a specific contact phone (used for /messages)
+ *
+ * The OMIT test fired BEFORE this returned the SAME 400 as the format tests,
+ * which means GoTo isn't actually rejecting our value — something else is
+ * wrong. This endpoint widens the net.
  */
 export async function GET(req: Request) {
   const auth = createSupabaseServer();
@@ -36,38 +41,38 @@ export async function GET(req: Request) {
 
   const admin = createSupabaseAdmin();
 
-  // Discover an owner phone if not overridden.
-  let ownerRaw: string | null = overrideOwner;
-  if (!ownerRaw) {
+  // Collect ALL owner phones — testing each separately reveals if some are
+  // SMS-enabled and others aren't.
+  let owners: string[] = [];
+  if (overrideOwner) {
+    owners = [overrideOwner];
+  } else {
     const { data: tn } = await admin
       .from("tracking_numbers")
-      .select("phone_normalized, source_system")
-      .limit(50);
+      .select("phone_normalized, source_system");
     for (const t of tn ?? []) {
       const sys = (t.source_system as string | null)?.toLowerCase() ?? null;
       if (sys && sys !== "goto") continue;
-      if (t.phone_normalized) {
-        ownerRaw = `+1${t.phone_normalized}`;
-        break;
+      if (t.phone_normalized) owners.push(`+1${t.phone_normalized}`);
+    }
+    const { data: ls } = await admin
+      .from("lead_sources")
+      .select("goto_number")
+      .not("goto_number", "is", null);
+    for (const s of ls ?? []) {
+      const n = normalizePhone(s.goto_number ?? null);
+      if (n) {
+        const formatted = `+1${n}`;
+        if (!owners.includes(formatted)) owners.push(formatted);
       }
     }
-    if (!ownerRaw) {
-      const { data: ls } = await admin
-        .from("lead_sources")
-        .select("goto_number")
-        .not("goto_number", "is", null)
-        .limit(1)
-        .maybeSingle();
-      const n = normalizePhone(ls?.goto_number ?? null);
-      if (n) ownerRaw = `+1${n}`;
-    }
   }
 
-  if (!ownerRaw) {
-    return NextResponse.json({ error: "no owner phone available" }, { status: 400 });
+  if (owners.length === 0) {
+    return NextResponse.json({ error: "no owner phones available" }, { status: 400 });
   }
 
-  // Discover a contact phone if not overridden.
+  // Contact phone for /messages tests.
   let contactNorm: string | null = overrideContact ? normalizePhone(overrideContact) : null;
   if (!contactNorm) {
     const { data: leads } = await admin
@@ -80,90 +85,78 @@ export async function GET(req: Request) {
     contactNorm = (leads?.phone_normalized as string | null) ?? null;
   }
 
-  if (!contactNorm) {
-    return NextResponse.json({ error: "no contact phone available" }, { status: 400 });
-  }
-
-  // Auth + accountKey discovery.
   const tokens = await getGotoAccessToken(admin);
   const info = await getGotoUserInfo(tokens);
   const accountKey = (info.accountKey ?? "").trim();
 
-  // Time window: last 30 days (broad to maximize chance of hitting messages).
   const until = new Date();
   const since = new Date(until.getTime() - 30 * 86_400_000);
 
-  // Different contact phone formats to try.
-  const formats: Array<{ label: string; value: string }> = [
-    { label: "E.164 with plus",       value: `+1${contactNorm}` },
-    { label: "11-digit, no plus",     value: `1${contactNorm}` },
-    { label: "10-digit, bare",        value: contactNorm },
-    { label: "with-dashes",           value: `${contactNorm.slice(0, 3)}-${contactNorm.slice(3, 6)}-${contactNorm.slice(6)}` },
-    { label: "with-plus-and-spaces",  value: `+1 ${contactNorm.slice(0, 3)} ${contactNorm.slice(3, 6)} ${contactNorm.slice(6)}` },
-  ];
-
-  const attempts: Array<{
+  type Attempt = {
     label: string;
-    contact_value: string;
     request_url: string;
     status: number;
     body: string;
-  }> = [];
+  };
+  const attempts: Attempt[] = [];
 
-  for (const f of formats) {
-    const u = new URL("https://api.goto.com/messaging/v1/messages");
-    u.searchParams.set("accountKey", accountKey);
-    u.searchParams.set("ownerPhoneNumber", ownerRaw);
-    u.searchParams.append("contactPhoneNumbers", f.value);
-    u.searchParams.set("startTime", since.toISOString());
-    u.searchParams.set("endTime", until.toISOString());
-    u.searchParams.set("pageSize", "10");
-
-    const res = await fetch(u.toString(), {
+  const tryUrl = async (label: string, url: URL) => {
+    const res = await fetch(url.toString(), {
       headers: {
         Authorization: `Bearer ${tokens.access_token}`,
         Accept: "application/json",
       },
     });
-    const body = (await res.text()).slice(0, 800);
-    attempts.push({
-      label: f.label,
-      contact_value: f.value,
-      request_url: u.toString(),
-      status: res.status,
-      body,
-    });
+    const body = (await res.text()).slice(0, 600);
+    attempts.push({ label, request_url: url.toString(), status: res.status, body });
+  };
+
+  // ── Discovery endpoints — no contact required.
+  // These let us tell apart (a) wrong path (404) vs (b) wrong scope (403) vs
+  // (c) need parameters (400 with a clearer message).
+  for (const path of [
+    "/messaging/v1/conversations",
+    "/messaging/v1/threads",
+    "/messaging/v1/numbers",
+    "/messaging/v1/phone-numbers",
+    "/messaging/v1/inbox",
+    "/messaging/v1/sms",
+  ]) {
+    const u = new URL(`https://api.goto.com${path}`);
+    u.searchParams.set("accountKey", accountKey);
+    await tryUrl(`GET ${path} (accountKey only)`, u);
   }
 
-  // Also try with NO contactPhoneNumbers at all, to see what the API says
-  // about "required" semantics when only owner is present.
-  {
-    const u = new URL("https://api.goto.com/messaging/v1/messages");
+  // ── /messages with each owner one at a time + the chosen contact.
+  // If exactly ONE owner returns 2xx, we know which line is messaging-capable.
+  if (contactNorm) {
+    const contactE164 = `+1${contactNorm}`;
+    for (const owner of owners) {
+      const u = new URL("https://api.goto.com/messaging/v1/messages");
+      u.searchParams.set("accountKey", accountKey);
+      u.searchParams.set("ownerPhoneNumber", owner);
+      u.searchParams.append("contactPhoneNumbers", contactE164);
+      u.searchParams.set("startTime", since.toISOString());
+      u.searchParams.set("endTime", until.toISOString());
+      u.searchParams.set("pageSize", "10");
+      await tryUrl(`GET /messages owner=${owner}`, u);
+    }
+  }
+
+  // ── /conversations scoped to each owner — common pattern for "show me
+  // my threads on this line" before drilling into specific contact history.
+  for (const owner of owners) {
+    const u = new URL("https://api.goto.com/messaging/v1/conversations");
     u.searchParams.set("accountKey", accountKey);
-    u.searchParams.set("ownerPhoneNumber", ownerRaw);
-    u.searchParams.set("startTime", since.toISOString());
-    u.searchParams.set("endTime", until.toISOString());
-    u.searchParams.set("pageSize", "10");
-    const res = await fetch(u.toString(), {
-      headers: {
-        Authorization: `Bearer ${tokens.access_token}`,
-        Accept: "application/json",
-      },
-    });
-    const body = (await res.text()).slice(0, 800);
-    attempts.push({
-      label: "OMIT contactPhoneNumbers",
-      contact_value: "",
-      request_url: u.toString(),
-      status: res.status,
-      body,
-    });
+    u.searchParams.set("ownerPhoneNumber", owner);
+    await tryUrl(`GET /conversations owner=${owner}`, u);
   }
 
   return NextResponse.json({
     ok: true,
     accountKey_used: accountKey ? `${accountKey.slice(0, 6)}…(len ${accountKey.length})` : "(none)",
-    owner: ownerRaw,
+    token_hint: tokens.access_token ? `len ${tokens.access_token.length}` : "(none)",
+    owners,
     contact_normalized: contactNorm,
     attempts,
   });
