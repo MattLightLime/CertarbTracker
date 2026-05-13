@@ -15,7 +15,7 @@ import { finishSync, startSync } from "@/lib/sync/log";
 import { getGotoAccessToken } from "./auth";
 import { getGotoUserInfo } from "./calls";
 import {
-  listGotoMessageSummaries,
+  listGotoMessages,
   parseMessageSummary,
 } from "./messaging";
 
@@ -26,6 +26,8 @@ export interface SyncGotoMessagesResult {
   ok: boolean;
   window_start: string;
   window_end: string;
+  owner_phones: number;
+  known_contacts: number;
   messages_listed: number;
   text_messages_upserted: number;
   leads_upserted: number;
@@ -49,8 +51,35 @@ export async function syncGotoMessages(
     batch_id: until.toISOString(),
   });
 
+  // ---- Discover our owner phones + known contact phones ------------------
+  // The /messaging/v1/messages endpoint is conversation-scoped: every request
+  // needs ownerPhoneNumber (one of ours) + contactPhoneNumbers (who we're
+  // talking to). So we gather BOTH sides up front, then iterate.
+  const [ownerPhones, contactPhones] = await Promise.all([
+    loadOwnerPhones(supabase),
+    loadKnownContactPhones(supabase),
+  ]);
+
+  if (ownerPhones.length === 0) {
+    const message =
+      "No GoTo owner phones configured. Set lead_sources.goto_number for the relevant source(s), or add rows to tracking_numbers.";
+    await finishSync(supabase, logId, "failed", {}, { message });
+    return {
+      ok: false,
+      window_start: since.toISOString(),
+      window_end: until.toISOString(),
+      owner_phones: 0,
+      known_contacts: contactPhones.length,
+      messages_listed: 0,
+      text_messages_upserted: 0,
+      leads_upserted: 0,
+      errors: 1,
+      message,
+    };
+  }
+
   // ---- Auth + list (network phase) ----------------------------------------
-  let listed: Awaited<ReturnType<typeof listGotoMessageSummaries>> = {
+  let listed: Awaited<ReturnType<typeof listGotoMessages>> = {
     messages: [],
     endpointUsed: "",
     attempts: [],
@@ -60,7 +89,14 @@ export async function syncGotoMessages(
     const info = await getGotoUserInfo(tokens);
     const accountKey = (info.accountKey ?? "").trim();
     if (!accountKey) throw new Error("no accountKey discovered");
-    listed = await listGotoMessageSummaries(tokens, accountKey, since, until);
+    listed = await listGotoMessages(
+      tokens,
+      accountKey,
+      ownerPhones,
+      contactPhones,
+      since,
+      until,
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await finishSync(supabase, logId, "failed", {}, { message });
@@ -68,6 +104,8 @@ export async function syncGotoMessages(
       ok: false,
       window_start: since.toISOString(),
       window_end: until.toISOString(),
+      owner_phones: ownerPhones.length,
+      known_contacts: contactPhones.length,
       messages_listed: 0,
       text_messages_upserted: 0,
       leads_upserted: 0,
@@ -208,6 +246,8 @@ export async function syncGotoMessages(
     ok: errors === 0,
     window_start: since.toISOString(),
     window_end: until.toISOString(),
+    owner_phones: ownerPhones.length,
+    known_contacts: contactPhones.length,
     messages_listed: listed.messages.length,
     text_messages_upserted: textsUpserted,
     leads_upserted: leadsUpserted,
@@ -217,6 +257,92 @@ export async function syncGotoMessages(
       ? `${errors} row error${errors === 1 ? "" : "s"}. First (${firstError.phase}): ${firstError.message}`
       : undefined,
   };
+}
+
+/**
+ * Our GoTo lines. Union of lead_sources.goto_number + tracking_numbers
+ * (where source_system is 'goto' or NULL = "any provider"). Returns
+ * normalized 10-digit phones; the messaging client converts to E.164.
+ */
+async function loadOwnerPhones(supabase: SupabaseClient): Promise<string[]> {
+  const out = new Set<string>();
+
+  const { data: tn } = await supabase
+    .from("tracking_numbers")
+    .select("phone_normalized, source_system");
+  for (const t of tn ?? []) {
+    const sys = (t.source_system as string | null)?.toLowerCase() ?? null;
+    if (sys && sys !== "goto") continue; // skip CallRail-specific numbers
+    if (t.phone_normalized) out.add(t.phone_normalized as string);
+  }
+
+  const { data: ls } = await supabase
+    .from("lead_sources")
+    .select("goto_number")
+    .not("goto_number", "is", null);
+  for (const s of ls ?? []) {
+    const n = normalizePhone(s.goto_number ?? null);
+    if (n) out.add(n);
+  }
+
+  return [...out];
+}
+
+/**
+ * Every customer phone we've seen via another channel. The /messaging/v1/messages
+ * endpoint requires a contact list — it won't return messages with phones we've
+ * never interacted with. NEW inbound texters surface via the webhook, not here.
+ *
+ * Sources unioned: call_records.caller_phone_normalized,
+ * leads.phone_normalized, text_messages.contact_phone_normalized.
+ */
+async function loadKnownContactPhones(supabase: SupabaseClient): Promise<string[]> {
+  const out = new Set<string>();
+  const PAGE = 1000;
+
+  // call_records
+  for (let from = 0; ; from += PAGE) {
+    const { data } = await supabase
+      .from("call_records")
+      .select("caller_phone_normalized")
+      .not("caller_phone_normalized", "is", null)
+      .range(from, from + PAGE - 1);
+    if (!data || data.length === 0) break;
+    for (const r of data) {
+      if (r.caller_phone_normalized) out.add(r.caller_phone_normalized as string);
+    }
+    if (data.length < PAGE) break;
+  }
+
+  // leads
+  for (let from = 0; ; from += PAGE) {
+    const { data } = await supabase
+      .from("leads")
+      .select("phone_normalized")
+      .not("phone_normalized", "is", null)
+      .range(from, from + PAGE - 1);
+    if (!data || data.length === 0) break;
+    for (const r of data) {
+      if (r.phone_normalized) out.add(r.phone_normalized as string);
+    }
+    if (data.length < PAGE) break;
+  }
+
+  // text_messages (in case a phone shows up only there)
+  for (let from = 0; ; from += PAGE) {
+    const { data } = await supabase
+      .from("text_messages")
+      .select("contact_phone_normalized")
+      .not("contact_phone_normalized", "is", null)
+      .range(from, from + PAGE - 1);
+    if (!data || data.length === 0) break;
+    for (const r of data) {
+      if (r.contact_phone_normalized) out.add(r.contact_phone_normalized as string);
+    }
+    if (data.length < PAGE) break;
+  }
+
+  return [...out];
 }
 
 async function resolveSinceCursor(

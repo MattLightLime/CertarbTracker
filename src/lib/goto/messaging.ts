@@ -1,34 +1,33 @@
 /**
  * GoTo Connect messaging (SMS/MMS) history client.
  *
- * Unverified endpoint. GoTo's API surface for messaging is not as well
- * documented as call-events. We try the most plausible URLs (mirroring the
- * call-events pattern) and surface every attempt + status in the error so the
- * sync log shows exactly which URL responded with what.
+ * Endpoint: GET /messaging/v1/messages
+ * Reference: https://developer.goto.com/GoToConnect/#tag/Message/paths/~1messaging~1v1~1messages/get
  *
- * Likely scope required: `messaging.v1.read` (or whatever GoTo calls it).
- * If our current OAuth token doesn't have that scope, every attempt will 403
- * and the error message will tell us which scope to add.
+ * IMPORTANT: this API is conversation-scoped, not date-scoped. Every request
+ * requires BOTH:
+ *   - ownerPhoneNumber   = one of OUR GoTo numbers
+ *   - contactPhoneNumbers = comma-separated list of the customer phones we
+ *                           want the conversation history with
  *
- * To verify the real endpoint:
- *   1. https://developer.goto.com/Console — open the GoTo Connect docs
- *   2. Look for "Messaging" / "SMS" history APIs
- *   3. Paste the correct URL into ENDPOINTS below
+ * So the sync model is:
+ *   1. Enumerate every GoTo line we own (lead_sources.goto_number ∪
+ *      tracking_numbers where source matches goto).
+ *   2. Enumerate every contact phone we already know about (callers we've
+ *      logged, leads, prior texts).
+ *   3. For each owner, batch the contacts and fetch their conversation slice
+ *      bounded by [since, until].
+ *
+ * Consequence: this sync only pulls messages with contacts we've seen via
+ * another channel first. NEW inbound texters arrive via the webhook
+ * (src/app/api/webhooks/goto/route.ts → src/lib/messages/ingest.ts). The
+ * sync is the safety net for missed webhook deliveries, not the primary
+ * intake for cold leads.
  */
 import type { GotoTokens } from "./auth";
 
 const API = "https://api.goto.com";
-
-// Tried in order. First HTTP 200 wins; failures are collected and surfaced.
-// User-confirmed primary endpoint (per developer.goto.com/GoToConnect docs):
-//   GET /messaging/v1/messages
-// The rest are fallbacks in case the param names differ or we get redirected.
-const ENDPOINTS = [
-  `${API}/messaging/v1/messages`,
-  `${API}/messaging-events/v1/report-summaries`,
-  `${API}/messaging-events/v1/messages`,
-  `${API}/messaging-history/v1/messages`,
-];
+const MESSAGES_PATH = "/messaging/v1/messages";
 
 export interface RawGotoMessage {
   id?: string;
@@ -37,98 +36,163 @@ export interface RawGotoMessage {
   direction?: string; // INBOUND | OUTBOUND
   body?: string;
   text?: string;
-  // Different shapes GoTo could plausibly return:
   from?: { name?: string; number?: string } | string;
   to?: Array<{ name?: string; number?: string } | string> | { name?: string; number?: string } | string;
   fromNumber?: string;
   toNumber?: string;
+  ownerPhoneNumber?: string;
+  contactPhoneNumber?: string;
   timestamp?: string;
   createdAt?: string;
   sentAt?: string;
   media?: Array<{ url?: string } | string>;
-  // Bag for anything else
   [k: string]: unknown;
 }
 
-export interface ListMessagesAttempt {
-  url: string;
+export interface PullAttempt {
+  ownerPhone: string;
+  contactCount: number;
   status: number;
   snippet: string;
+  pages: number;
 }
 
 export interface ListMessagesResult {
   messages: RawGotoMessage[];
+  attempts: PullAttempt[];
   endpointUsed: string;
-  attempts: ListMessagesAttempt[];
 }
 
 /**
- * Lists every messaging event in [since, until]. Tries each candidate
- * endpoint until one responds 200. Each candidate gets the same query
- * params as the call-events endpoint (accountKey, startTime/endTime,
- * pageSize/pageMarker) — wrong endpoints will surface as 400/404 in
- * the attempts array.
+ * Convert a 10-digit normalized phone to GoTo's expected E.164 (+1XXXXXXXXXX).
+ * Returns null if not 10 digits.
  */
-export async function listGotoMessageSummaries(
+function toE164(normalized: string | null | undefined): string | null {
+  if (!normalized) return null;
+  const digits = normalized.replace(/\D/g, "");
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  return null;
+}
+
+const CONTACT_BATCH = 75;
+
+/**
+ * Pull every message in [since, until] between each of our owner numbers
+ * and the supplied contact set. Caller is responsible for assembling the
+ * contact list (typically: all known phones from call_records + leads +
+ * text_messages).
+ */
+export async function listGotoMessages(
   tokens: GotoTokens,
   accountKey: string,
+  ownerPhonesNormalized: string[],
+  contactPhonesNormalized: string[],
   since: Date,
   until: Date,
 ): Promise<ListMessagesResult> {
-  const attempts: ListMessagesAttempt[] = [];
+  const ownerE164s = ownerPhonesNormalized
+    .map(toE164)
+    .filter((p): p is string => !!p);
+  const contactE164s = contactPhonesNormalized
+    .map(toE164)
+    .filter((p): p is string => !!p);
 
-  for (const baseUrl of ENDPOINTS) {
-    const messages: RawGotoMessage[] = [];
-    let pageMarker: string | null = null;
-    let endpointWorked = false;
+  const attempts: PullAttempt[] = [];
+  const all: RawGotoMessage[] = [];
 
-    const MAX_PAGES = 200;
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const url = new URL(baseUrl);
-      url.searchParams.set("accountKey", accountKey);
-      url.searchParams.set("startTime", since.toISOString());
-      url.searchParams.set("endTime", until.toISOString());
-      url.searchParams.set("pageSize", "100");
-      if (pageMarker) url.searchParams.set("pageMarker", pageMarker);
+  if (ownerE164s.length === 0) {
+    throw new Error(
+      "No GoTo owner phone numbers configured. Add at least one number to lead_sources.goto_number or the tracking_numbers table.",
+    );
+  }
+  if (contactE164s.length === 0) {
+    // Not an error — just nothing to query for. Empty result.
+    return { messages: [], attempts: [], endpointUsed: MESSAGES_PATH };
+  }
 
-      const res = await fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${tokens.access_token}`,
-          Accept: "application/json",
-        },
+  // Dedupe to keep URL size + request count bounded.
+  const owners = [...new Set(ownerE164s)];
+  const contacts = [...new Set(contactE164s)];
+
+  for (const owner of owners) {
+    for (let i = 0; i < contacts.length; i += CONTACT_BATCH) {
+      const batch = contacts.slice(i, i + CONTACT_BATCH);
+      const { items, status, snippet, pages } = await pullOwnerBatch(
+        tokens,
+        accountKey,
+        owner,
+        batch,
+        since,
+        until,
+      );
+      attempts.push({
+        ownerPhone: owner,
+        contactCount: batch.length,
+        status,
+        snippet,
+        pages,
       });
-
-      if (page === 0) {
-        // Log the first-page attempt (success or fail) for diagnostics.
-        const snippet = res.ok ? "(200 OK)" : (await peekBody(res)).slice(0, 200);
-        attempts.push({ url: baseUrl, status: res.status, snippet });
-      }
-
-      if (!res.ok) break; // try the next endpoint
-
-      const data = (await res.json()) as {
-        items?: RawGotoMessage[];
-        messages?: RawGotoMessage[];
-        data?: RawGotoMessage[];
-        nextPageMarker?: string;
-      };
-      const items = data.items ?? data.messages ?? data.data ?? [];
-      messages.push(...items);
-      endpointWorked = true;
-      pageMarker = data.nextPageMarker ?? null;
-      if (!pageMarker) break;
-    }
-
-    if (endpointWorked) {
-      return { messages, endpointUsed: baseUrl, attempts };
+      all.push(...items);
     }
   }
 
-  // None of the candidates returned 200. Build a diagnostic.
-  const summary = attempts
-    .map((a) => `${a.url.replace(API, "")} → ${a.status} ${a.snippet}`)
-    .join(" | ");
-  throw new Error(`No GoTo messaging endpoint succeeded. Tried: ${summary}`);
+  return { messages: all, attempts, endpointUsed: MESSAGES_PATH };
+}
+
+async function pullOwnerBatch(
+  tokens: GotoTokens,
+  accountKey: string,
+  ownerPhone: string,
+  contactPhones: string[],
+  since: Date,
+  until: Date,
+): Promise<{ items: RawGotoMessage[]; status: number; snippet: string; pages: number }> {
+  const items: RawGotoMessage[] = [];
+  let pageMarker: string | null = null;
+  const MAX_PAGES = 50;
+  let lastStatus = 0;
+  let lastSnippet = "";
+  let pageCount = 0;
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const url = new URL(`${API}${MESSAGES_PATH}`);
+    url.searchParams.set("accountKey", accountKey);
+    url.searchParams.set("ownerPhoneNumber", ownerPhone);
+    // Plural param suggests comma-separated. If GoTo wants repeated params
+    // we'll see a 400 with a clear error and switch.
+    url.searchParams.set("contactPhoneNumbers", contactPhones.join(","));
+    url.searchParams.set("startTime", since.toISOString());
+    url.searchParams.set("endTime", until.toISOString());
+    url.searchParams.set("pageSize", "100");
+    if (pageMarker) url.searchParams.set("pageMarker", pageMarker);
+
+    const res = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${tokens.access_token}`,
+        Accept: "application/json",
+      },
+    });
+    lastStatus = res.status;
+    pageCount = page + 1;
+    if (!res.ok) {
+      lastSnippet = (await peekBody(res)).slice(0, 250);
+      break;
+    }
+    const data = (await res.json()) as {
+      items?: RawGotoMessage[];
+      messages?: RawGotoMessage[];
+      data?: RawGotoMessage[];
+      nextPageMarker?: string;
+    };
+    const batch = data.items ?? data.messages ?? data.data ?? [];
+    items.push(...batch);
+    if (page === 0) lastSnippet = `(200, ${batch.length} on page 1)`;
+    pageMarker = data.nextPageMarker ?? null;
+    if (!pageMarker) break;
+  }
+
+  return { items, status: lastStatus, snippet: lastSnippet, pages: pageCount };
 }
 
 async function peekBody(res: Response): Promise<string> {
@@ -150,10 +214,6 @@ export interface ParsedMessage {
   messageDate: string;
 }
 
-/**
- * Normalize whatever shape GoTo returned into the same fields our text_messages
- * table expects. Mirrors the webhook-side parser in src/lib/messages/ingest.ts.
- */
 export function parseMessageSummary(m: RawGotoMessage): ParsedMessage | null {
   const externalId = String(m.messageId ?? m.id ?? m.conversationId ?? "");
   if (!externalId) return null;
@@ -162,17 +222,26 @@ export function parseMessageSummary(m: RawGotoMessage): ParsedMessage | null {
     ? "outbound"
     : "inbound";
 
-  const fromObj = m.from;
-  const toObj = Array.isArray(m.to) ? m.to[0] : m.to;
-  const fromRaw = pickPhone(fromObj) ?? (typeof m.fromNumber === "string" ? m.fromNumber : null);
-  const toRaw = pickPhone(toObj) ?? (typeof m.toNumber === "string" ? m.toNumber : null);
+  // Prefer the explicit owner/contact fields if the API exposes them
+  // (response shape currently unknown — these are best-guess names).
+  const ownerExplicit = (typeof m.ownerPhoneNumber === "string" ? m.ownerPhoneNumber : null);
+  const contactExplicit = (typeof m.contactPhoneNumber === "string" ? m.contactPhoneNumber : null);
 
-  const contactPhone = direction === "outbound" ? toRaw : fromRaw;
-  const trackingNumber = direction === "outbound" ? fromRaw : toRaw;
-  const contactName = pickName(direction === "outbound" ? toObj : fromObj);
+  let contactPhone: string | null = contactExplicit;
+  let trackingNumber: string | null = ownerExplicit;
+  let contactName: string | null = null;
+
+  if (!contactPhone || !trackingNumber) {
+    const fromObj = m.from;
+    const toObj = Array.isArray(m.to) ? m.to[0] : m.to;
+    const fromRaw = pickPhone(fromObj) ?? (typeof m.fromNumber === "string" ? m.fromNumber : null);
+    const toRaw = pickPhone(toObj) ?? (typeof m.toNumber === "string" ? m.toNumber : null);
+    contactPhone = contactPhone ?? (direction === "outbound" ? toRaw : fromRaw);
+    trackingNumber = trackingNumber ?? (direction === "outbound" ? fromRaw : toRaw);
+    contactName = pickName(direction === "outbound" ? toObj : fromObj);
+  }
 
   const body = String(m.body ?? m.text ?? "");
-
   const media = Array.isArray(m.media)
     ? (m.media as Array<{ url?: string } | string>)
         .map((x) => (typeof x === "string" ? x : x?.url ?? ""))
