@@ -87,7 +87,10 @@ function toE164(normalized: string | null | undefined): string | null {
   return null;
 }
 
-const CONTACT_BATCH = 75;
+// One contact per request. GoTo's API rejected both CSV and repeated-key
+// encodings of `contactPhoneNumbers` with the same 400 ("parameter must be
+// valid"), so even though the param is plural we treat it as singular.
+const CONTACT_BATCH = 1;
 
 /**
  * Pull every message in [since, until] between each of our owner numbers
@@ -186,9 +189,10 @@ async function pullOwnerBatch(
     const url = new URL(`${API}${MESSAGES_PATH}`);
     url.searchParams.set("accountKey", accountKey);
     url.searchParams.set("ownerPhoneNumber", ownerPhone);
-    // Array of phones encoded as REPEATED query params (OpenAPI default
-    // for query-string arrays: `?contactPhoneNumbers=X&contactPhoneNumbers=Y`).
-    // GoTo rejected the comma-separated form with a 400 naming this param.
+    // GoTo rejected both CSV ("+1...,+1...") and repeated-key encodings of
+    // contactPhoneNumbers with the same 400. With CONTACT_BATCH=1 we only
+    // ever send a single contact — kept the loop for symmetry / future-
+    // proofing if the API later accepts multiple per request.
     for (const cp of contactPhones) {
       url.searchParams.append("contactPhoneNumbers", cp);
     }

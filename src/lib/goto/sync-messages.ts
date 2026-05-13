@@ -343,61 +343,75 @@ async function loadOwnerPhones(supabase: SupabaseClient): Promise<string[]> {
   return [...out];
 }
 
+// Per-sync cap on contact phones queried. The API needs one HTTP request
+// per (owner, contact) pair; with 8 owners that's 8N requests per sync.
+// 200 → 1600 requests (~5 min worst case). Most recent activity wins;
+// older contacts roll in over subsequent sync runs.
+const MAX_CONTACTS_PER_SYNC = 200;
+
 /**
- * Every customer phone we've seen via another channel. The /messaging/v1/messages
- * endpoint requires a contact list — it won't return messages with phones we've
- * never interacted with. NEW inbound texters surface via the webhook, not here.
+ * Most-recently-active customer phones we've seen via another channel,
+ * capped to MAX_CONTACTS_PER_SYNC. The /messaging/v1/messages endpoint
+ * requires a specific contact phone per request, so we can only "sync"
+ * messages with phones we already know about. New inbound texters surface
+ * via the webhook, not here.
  *
- * Sources unioned: call_records.caller_phone_normalized,
- * leads.phone_normalized, text_messages.contact_phone_normalized.
+ * Sources unioned (with timestamps):
+ *   - leads.last_contact_at (best signal — already deduped per phone)
+ *   - call_records.call_date for any phone not in leads
+ *   - text_messages.message_date for any phone in neither of the above
  */
 async function loadKnownContactPhones(supabase: SupabaseClient): Promise<string[]> {
-  const out = new Set<string>();
-  const PAGE = 1000;
+  const byPhone = new Map<string, number>(); // phone -> latest activity epoch
 
-  // call_records
-  for (let from = 0; ; from += PAGE) {
-    const { data } = await supabase
-      .from("call_records")
-      .select("caller_phone_normalized")
-      .not("caller_phone_normalized", "is", null)
-      .range(from, from + PAGE - 1);
-    if (!data || data.length === 0) break;
-    for (const r of data) {
-      if (r.caller_phone_normalized) out.add(r.caller_phone_normalized as string);
-    }
-    if (data.length < PAGE) break;
+  const note = (phone: string | null, when: string | null | undefined) => {
+    if (!phone) return;
+    const ts = when ? new Date(when).getTime() : 0;
+    const cur = byPhone.get(phone) ?? 0;
+    if (ts > cur) byPhone.set(phone, ts);
+  };
+
+  // leads is the consolidated source — one row per phone — so we start here.
+  const { data: leads } = await supabase
+    .from("leads")
+    .select("phone_normalized, last_contact_at, lead_date")
+    .not("phone_normalized", "is", null)
+    .order("last_contact_at", { ascending: false })
+    .limit(2000);
+  for (const r of leads ?? []) {
+    note(
+      (r.phone_normalized as string) ?? null,
+      (r.last_contact_at as string) ?? (r.lead_date as string) ?? null,
+    );
   }
 
-  // leads
-  for (let from = 0; ; from += PAGE) {
-    const { data } = await supabase
-      .from("leads")
-      .select("phone_normalized")
-      .not("phone_normalized", "is", null)
-      .range(from, from + PAGE - 1);
-    if (!data || data.length === 0) break;
-    for (const r of data) {
-      if (r.phone_normalized) out.add(r.phone_normalized as string);
-    }
-    if (data.length < PAGE) break;
+  // call_records, in case a phone slipped past the lead-creation path
+  // (e.g. excluded phones) — they may still want sync coverage.
+  const { data: calls } = await supabase
+    .from("call_records")
+    .select("caller_phone_normalized, call_date")
+    .not("caller_phone_normalized", "is", null)
+    .order("call_date", { ascending: false })
+    .limit(2000);
+  for (const r of calls ?? []) {
+    note((r.caller_phone_normalized as string) ?? null, (r.call_date as string) ?? null);
   }
 
-  // text_messages (in case a phone shows up only there)
-  for (let from = 0; ; from += PAGE) {
-    const { data } = await supabase
-      .from("text_messages")
-      .select("contact_phone_normalized")
-      .not("contact_phone_normalized", "is", null)
-      .range(from, from + PAGE - 1);
-    if (!data || data.length === 0) break;
-    for (const r of data) {
-      if (r.contact_phone_normalized) out.add(r.contact_phone_normalized as string);
-    }
-    if (data.length < PAGE) break;
+  // text_messages — for phones that only appeared via prior text.
+  const { data: txt } = await supabase
+    .from("text_messages")
+    .select("contact_phone_normalized, message_date")
+    .not("contact_phone_normalized", "is", null)
+    .order("message_date", { ascending: false })
+    .limit(2000);
+  for (const r of txt ?? []) {
+    note((r.contact_phone_normalized as string) ?? null, (r.message_date as string) ?? null);
   }
 
-  return [...out];
+  return [...byPhone.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MAX_CONTACTS_PER_SYNC)
+    .map(([phone]) => phone);
 }
 
 async function resolveSinceCursor(
