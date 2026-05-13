@@ -186,9 +186,12 @@ async function pullOwnerBatch(
     const url = new URL(`${API}${MESSAGES_PATH}`);
     url.searchParams.set("accountKey", accountKey);
     url.searchParams.set("ownerPhoneNumber", ownerPhone);
-    // Plural param suggests comma-separated. If GoTo wants repeated params
-    // we'll see a 400 with a clear error and switch.
-    url.searchParams.set("contactPhoneNumbers", contactPhones.join(","));
+    // Array of phones encoded as REPEATED query params (OpenAPI default
+    // for query-string arrays: `?contactPhoneNumbers=X&contactPhoneNumbers=Y`).
+    // GoTo rejected the comma-separated form with a 400 naming this param.
+    for (const cp of contactPhones) {
+      url.searchParams.append("contactPhoneNumbers", cp);
+    }
     url.searchParams.set("startTime", since.toISOString());
     url.searchParams.set("endTime", until.toISOString());
     url.searchParams.set("pageSize", "100");
