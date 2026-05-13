@@ -83,6 +83,7 @@ export async function syncGotoMessages(
     messages: [],
     endpointUsed: "",
     attempts: [],
+    shapeSample: null,
   };
   try {
     const tokens = await getGotoAccessToken(supabase);
