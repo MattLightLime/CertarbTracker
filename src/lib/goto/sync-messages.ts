@@ -299,19 +299,36 @@ export async function syncGotoMessages(
   };
 }
 
-function summarizeAttempts(attempts: Array<{ status: number; pages: number }>): {
+function summarizeAttempts(
+  attempts: Array<{ status: number; pages: number; ownerPhone: string; contactCount: number; snippet: string }>,
+): {
   total: number;
   by_status: Record<string, number>;
   total_pages: number;
+  first_failure: { status: number; ownerPhone: string; contactCount: number; snippet: string } | null;
 } {
   const by_status: Record<string, number> = {};
   let total_pages = 0;
+  let first_failure: {
+    status: number;
+    ownerPhone: string;
+    contactCount: number;
+    snippet: string;
+  } | null = null;
   for (const a of attempts) {
     const k = String(a.status);
     by_status[k] = (by_status[k] ?? 0) + 1;
     total_pages += a.pages;
+    if (!first_failure && a.status >= 400) {
+      first_failure = {
+        status: a.status,
+        ownerPhone: a.ownerPhone,
+        contactCount: a.contactCount,
+        snippet: a.snippet,
+      };
+    }
   }
-  return { total: attempts.length, by_status, total_pages };
+  return { total: attempts.length, by_status, total_pages, first_failure };
 }
 
 /**
