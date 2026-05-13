@@ -77,14 +77,21 @@ export function GotoTextSyncButton() {
         >
           {result.ok ? (
             <>
-              Queried <strong>{result.owner_phones ?? 0}</strong> owner number
-              {result.owner_phones === 1 ? "" : "s"} ×{" "}
-              <strong>{result.known_contacts ?? 0}</strong> known contact
-              {result.known_contacts === 1 ? "" : "s"} · listed{" "}
-              {result.messages_listed ?? 0} messages · upserted{" "}
-              {result.text_messages_upserted ?? 0} texts,{" "}
-              {result.leads_upserted ?? 0} leads
-              {result.errors ? ` · ${result.errors} errors` : ""}
+              <div>
+                Queried <strong>{result.owner_phones ?? 0}</strong> owner number
+                {result.owner_phones === 1 ? "" : "s"} ×{" "}
+                <strong>{result.known_contacts ?? 0}</strong> known contact
+                {result.known_contacts === 1 ? "" : "s"} · listed{" "}
+                {result.messages_listed ?? 0} messages · upserted{" "}
+                {result.text_messages_upserted ?? 0} texts,{" "}
+                {result.leads_upserted ?? 0} leads
+                {result.errors ? ` · ${result.errors} errors` : ""}
+              </div>
+              {result.message && (
+                <div className="mt-1 whitespace-pre-wrap break-all text-muted-foreground">
+                  {result.message}
+                </div>
+              )}
             </>
           ) : (
             <>Failed: {result.message ?? "unknown error"}</>

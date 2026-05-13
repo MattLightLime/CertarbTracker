@@ -57,10 +57,22 @@ export interface PullAttempt {
   pages: number;
 }
 
+export interface ResponseShapeSample {
+  ownerPhone: string;
+  contactCount: number;
+  topLevelKeys: string[];
+  firstItemKeys: string[] | null;
+  rawSnippet: string;
+}
+
 export interface ListMessagesResult {
   messages: RawGotoMessage[];
   attempts: PullAttempt[];
   endpointUsed: string;
+  // First non-empty (or last empty) response captured for shape verification.
+  // Lives in data_sync_log error_details so we can confirm we're parsing
+  // the response correctly when the sync returns 0 messages.
+  shapeSample: ResponseShapeSample | null;
 }
 
 /**
@@ -107,18 +119,21 @@ export async function listGotoMessages(
     );
   }
   if (contactE164s.length === 0) {
-    // Not an error — just nothing to query for. Empty result.
-    return { messages: [], attempts: [], endpointUsed: MESSAGES_PATH };
+    return { messages: [], attempts: [], endpointUsed: MESSAGES_PATH, shapeSample: null };
   }
 
-  // Dedupe to keep URL size + request count bounded.
   const owners = [...new Set(ownerE164s)];
   const contacts = [...new Set(contactE164s)];
+
+  // Keep the FIRST successful response's shape regardless of whether it had
+  // any items — that tells us whether the parser is finding messages or
+  // whether the response uses unexpected field names.
+  let shapeSample: ResponseShapeSample | null = null;
 
   for (const owner of owners) {
     for (let i = 0; i < contacts.length; i += CONTACT_BATCH) {
       const batch = contacts.slice(i, i + CONTACT_BATCH);
-      const { items, status, snippet, pages } = await pullOwnerBatch(
+      const { items, status, snippet, pages, firstShape } = await pullOwnerBatch(
         tokens,
         accountKey,
         owner,
@@ -134,10 +149,13 @@ export async function listGotoMessages(
         pages,
       });
       all.push(...items);
+      if (!shapeSample && firstShape) {
+        shapeSample = { ownerPhone: owner, contactCount: batch.length, ...firstShape };
+      }
     }
   }
 
-  return { messages: all, attempts, endpointUsed: MESSAGES_PATH };
+  return { messages: all, attempts, endpointUsed: MESSAGES_PATH, shapeSample };
 }
 
 async function pullOwnerBatch(
@@ -147,13 +165,22 @@ async function pullOwnerBatch(
   contactPhones: string[],
   since: Date,
   until: Date,
-): Promise<{ items: RawGotoMessage[]; status: number; snippet: string; pages: number }> {
+): Promise<{
+  items: RawGotoMessage[];
+  status: number;
+  snippet: string;
+  pages: number;
+  firstShape: { topLevelKeys: string[]; firstItemKeys: string[] | null; rawSnippet: string } | null;
+}> {
   const items: RawGotoMessage[] = [];
   let pageMarker: string | null = null;
   const MAX_PAGES = 50;
   let lastStatus = 0;
   let lastSnippet = "";
   let pageCount = 0;
+  let firstShape:
+    | { topLevelKeys: string[]; firstItemKeys: string[] | null; rawSnippet: string }
+    | null = null;
 
   for (let page = 0; page < MAX_PAGES; page++) {
     const url = new URL(`${API}${MESSAGES_PATH}`);
@@ -179,20 +206,57 @@ async function pullOwnerBatch(
       lastSnippet = (await peekBody(res)).slice(0, 250);
       break;
     }
-    const data = (await res.json()) as {
-      items?: RawGotoMessage[];
-      messages?: RawGotoMessage[];
-      data?: RawGotoMessage[];
-      nextPageMarker?: string;
-    };
-    const batch = data.items ?? data.messages ?? data.data ?? [];
+    const rawText = await res.text();
+    const data = (() => {
+      try {
+        return JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        return {} as Record<string, unknown>;
+      }
+    })();
+
+    // Capture response shape on the first successful page.
+    if (page === 0 && !firstShape) {
+      const keys = Object.keys(data);
+      // Find an array-valued field (likely the items list) and sample its first
+      // element's keys, so we can see if the API uses something other than
+      // items/messages/data.
+      let arrayField: { key: string; first: unknown } | null = null;
+      for (const k of keys) {
+        const v = (data as Record<string, unknown>)[k];
+        if (Array.isArray(v)) {
+          arrayField = { key: k, first: v[0] ?? null };
+          break;
+        }
+      }
+      firstShape = {
+        topLevelKeys: keys,
+        firstItemKeys:
+          arrayField && arrayField.first && typeof arrayField.first === "object"
+            ? Object.keys(arrayField.first as Record<string, unknown>)
+            : null,
+        rawSnippet: rawText.slice(0, 400),
+      };
+    }
+
+    const batch =
+      ((data as { items?: RawGotoMessage[] }).items ??
+        (data as { messages?: RawGotoMessage[] }).messages ??
+        (data as { data?: RawGotoMessage[] }).data ??
+        (data as { records?: RawGotoMessage[] }).records ??
+        (data as { results?: RawGotoMessage[] }).results ??
+        []) as RawGotoMessage[];
     items.push(...batch);
-    if (page === 0) lastSnippet = `(200, ${batch.length} on page 1)`;
-    pageMarker = data.nextPageMarker ?? null;
+    if (page === 0) lastSnippet = `(200, ${batch.length} on page 1, keys=[${(firstShape?.topLevelKeys ?? []).join(",")}])`;
+    pageMarker =
+      ((data as { nextPageMarker?: string }).nextPageMarker ??
+        (data as { nextCursor?: string }).nextCursor ??
+        (data as { nextPage?: string }).nextPage ??
+        null) as string | null;
     if (!pageMarker) break;
   }
 
-  return { items, status: lastStatus, snippet: lastSnippet, pages: pageCount };
+  return { items, status: lastStatus, snippet: lastSnippet, pages: pageCount, firstShape };
 }
 
 async function peekBody(res: Response): Promise<string> {

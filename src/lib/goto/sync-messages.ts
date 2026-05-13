@@ -239,8 +239,26 @@ export async function syncGotoMessages(
       records_updated: textsUpserted,
       records_errored: errors,
     },
-    firstError ? { first_error: firstError, attempts: listed.attempts } : { attempts: listed.attempts },
+    {
+      ...(firstError ? { first_error: firstError } : {}),
+      shape_sample: listed.shapeSample,
+      attempts_summary: summarizeAttempts(listed.attempts),
+    },
   );
+
+  // When everything succeeded but zero messages came back, show the response
+  // shape inline so we can confirm whether the API legitimately had nothing
+  // or our parser is missing the right field name.
+  let zeroResultHint: string | undefined;
+  if (errors === 0 && listed.messages.length === 0 && listed.shapeSample) {
+    const s = listed.shapeSample;
+    zeroResultHint =
+      `Got 0 messages. First response top-level keys: [${s.topLevelKeys.join(", ")}]. ` +
+      (s.firstItemKeys
+        ? `First item keys: [${s.firstItemKeys.join(", ")}]. `
+        : `No array field found in response. `) +
+      `Snippet: ${s.rawSnippet.slice(0, 200)}`;
+  }
 
   return {
     ok: errors === 0,
@@ -255,8 +273,23 @@ export async function syncGotoMessages(
     endpoint_used: listed.endpointUsed,
     message: firstError
       ? `${errors} row error${errors === 1 ? "" : "s"}. First (${firstError.phase}): ${firstError.message}`
-      : undefined,
+      : zeroResultHint,
   };
+}
+
+function summarizeAttempts(attempts: Array<{ status: number; pages: number }>): {
+  total: number;
+  by_status: Record<string, number>;
+  total_pages: number;
+} {
+  const by_status: Record<string, number> = {};
+  let total_pages = 0;
+  for (const a of attempts) {
+    const k = String(a.status);
+    by_status[k] = (by_status[k] ?? 0) + 1;
+    total_pages += a.pages;
+  }
+  return { total: attempts.length, by_status, total_pages };
 }
 
 /**
