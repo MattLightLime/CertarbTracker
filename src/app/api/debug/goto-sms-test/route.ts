@@ -152,12 +152,38 @@ export async function GET(req: Request) {
     await tryUrl(`GET /conversations owner=${owner}`, u);
   }
 
+  // Decode the JWT access token to see what scopes are actually baked in.
+  // Scopes set on the OAuth client AFTER a refresh token was minted don't
+  // propagate to that token — you have to re-consent to get the new scopes.
+  const tokenDecoded = decodeJwtPayload(tokens.access_token);
+
   return NextResponse.json({
     ok: true,
     accountKey_used: accountKey ? `${accountKey.slice(0, 6)}…(len ${accountKey.length})` : "(none)",
     token_hint: tokens.access_token ? `len ${tokens.access_token.length}` : "(none)",
+    token_scopes: tokenDecoded?.scope ?? tokenDecoded?.scp ?? tokenDecoded?.scopes ?? null,
+    token_subject: tokenDecoded?.sub ?? null,
+    token_issued_at: tokenDecoded?.iat
+      ? new Date(Number(tokenDecoded.iat) * 1000).toISOString()
+      : null,
+    token_payload_keys: tokenDecoded ? Object.keys(tokenDecoded) : null,
     owners,
     contact_normalized: contactNorm,
     attempts,
   });
+}
+
+function decodeJwtPayload(token: string | undefined): Record<string, unknown> | null {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    // base64url -> JSON
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const json = Buffer.from(padded, "base64").toString("utf8");
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
