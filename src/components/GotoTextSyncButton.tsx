@@ -29,8 +29,20 @@ export function GotoTextSyncButton() {
     const data: SyncResult = await res.json();
     setResult(data);
     setBusy(false);
-    if (data.ok) {
+    // Only auto-refresh the page (which updates the Recent sync activity
+    // table) when we actually wrote rows — otherwise the refresh wipes the
+    // diagnostic message before it can be read.
+    if (data.ok && (data.text_messages_upserted ?? 0) > 0) {
       setTimeout(() => router.refresh(), 4000);
+    }
+  }
+
+  async function copyMessage() {
+    if (!result?.message) return;
+    try {
+      await navigator.clipboard.writeText(result.message);
+    } catch {
+      // Ignore — user can still select + copy manually.
     }
   }
 
@@ -88,8 +100,17 @@ export function GotoTextSyncButton() {
                 {result.errors ? ` · ${result.errors} errors` : ""}
               </div>
               {result.message && (
-                <div className="mt-1 whitespace-pre-wrap break-all text-muted-foreground">
-                  {result.message}
+                <div className="mt-1 space-y-1">
+                  <pre className="whitespace-pre-wrap break-all rounded border border-border bg-background/60 p-2 text-[11px] text-muted-foreground">
+                    {result.message}
+                  </pre>
+                  <button
+                    type="button"
+                    onClick={copyMessage}
+                    className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-muted"
+                  >
+                    Copy diagnostic
+                  </button>
                 </div>
               )}
             </>
