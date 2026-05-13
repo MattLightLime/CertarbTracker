@@ -135,6 +135,11 @@ export async function syncGotoCallReports(
   let callsUpserted = 0;
   let leadsUpserted = 0;
   let errors = 0;
+  // Capture the FIRST per-row error so the UI / sync log can report something
+  // actionable instead of "Failed: unknown error". Subsequent errors are
+  // counted but only the first one is surfaced (full diagnosis lives in
+  // Vercel function logs if needed).
+  let firstError: { phase: "call_record" | "lead"; message: string; external_id: string } | null = null;
 
   for (const p of parsed) {
     const customerPhoneNorm = normalizePhone(p.customerPhone);
@@ -182,6 +187,13 @@ export async function syncGotoCallReports(
     );
     if (crErr) {
       errors += 1;
+      if (!firstError) {
+        firstError = {
+          phase: "call_record",
+          message: crErr.message,
+          external_id: p.conversationSpaceId,
+        };
+      }
       continue;
     }
     callsUpserted += 1;
@@ -206,8 +218,18 @@ export async function syncGotoCallReports(
         },
         { onConflict: "ingestion_source,external_id" },
       );
-      if (leadErr) errors += 1;
-      else leadsUpserted += 1;
+      if (leadErr) {
+        errors += 1;
+        if (!firstError) {
+          firstError = {
+            phase: "lead",
+            message: leadErr.message,
+            external_id: p.conversationSpaceId,
+          };
+        }
+      } else {
+        leadsUpserted += 1;
+      }
     }
   }
 
@@ -218,12 +240,18 @@ export async function syncGotoCallReports(
   });
 
   const status = errors > 0 ? "partial" : "completed";
-  await finishSync(supabase, logId, status, {
-    records_processed: summaries.length,
-    records_created: leadsUpserted,
-    records_updated: callsUpserted,
-    records_errored: errors,
-  });
+  await finishSync(
+    supabase,
+    logId,
+    status,
+    {
+      records_processed: summaries.length,
+      records_created: leadsUpserted,
+      records_updated: callsUpserted,
+      records_errored: errors,
+    },
+    firstError ? { first_error: firstError } : undefined,
+  );
 
   return {
     ok: errors === 0,
@@ -235,6 +263,9 @@ export async function syncGotoCallReports(
     leads_upserted: leadsUpserted,
     errors,
     endpoint_used: "/call-events-report/v1/report-summaries (account-wide)",
+    message: firstError
+      ? `${errors} row error${errors === 1 ? "" : "s"}. First (${firstError.phase}): ${firstError.message}`
+      : undefined,
   };
 }
 
