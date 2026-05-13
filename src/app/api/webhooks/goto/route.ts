@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { normalizePhone } from "@/lib/utils/phone";
+import { commitMessage, isGotoSmsPayload, parseGotoSms } from "@/lib/messages/ingest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -78,6 +79,20 @@ export async function POST(req: Request) {
 
   if (!payload || typeof payload !== "object") {
     return NextResponse.json({ ok: true, ignored: "non-object payload" });
+  }
+
+  // SMS/MMS first: GoTo delivers messaging events to the same webhook URL.
+  // If the payload looks like a text, dispatch to the shared SMS ingest and
+  // return — call-parsing below would be a no-op anyway.
+  if (isGotoSmsPayload(payload as Record<string, unknown>)) {
+    const parsed = parseGotoSms(payload as Record<string, unknown>);
+    if (parsed) {
+      const res = await commitMessage(supabase, "goto", parsed, payload);
+      return res.ok
+        ? NextResponse.json({ ok: true, kind: "sms", external_id: parsed.externalId })
+        : NextResponse.json({ ok: false, error: res.error }, { status: 500 });
+    }
+    return NextResponse.json({ ok: true, ignored: "sms-shaped but unparseable" });
   }
 
   // GoTo call-events payload (verified against docs):

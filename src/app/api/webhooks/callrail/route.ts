@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { normalizePhone } from "@/lib/utils/phone";
+import { commitMessage, isCallRailSmsPayload, parseCallRailSms } from "@/lib/messages/ingest";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +34,20 @@ export async function POST(req: Request) {
   }
 
   const supabase = createSupabaseAdmin();
+
+  // SMS/MMS first: CallRail delivers text webhooks to the same URL with a
+  // `message` body field (no `duration` / `recording_url`). Hand off to the
+  // shared SMS ingest and skip the call-parsing branch.
+  if (isCallRailSmsPayload(payload as Record<string, unknown>)) {
+    const parsed = parseCallRailSms(payload as Record<string, unknown>);
+    if (parsed) {
+      const res = await commitMessage(supabase, "callrail", parsed, payload);
+      return res.ok
+        ? NextResponse.json({ ok: true, kind: "sms", external_id: parsed.externalId })
+        : NextResponse.json({ ok: false, error: res.error }, { status: 500 });
+    }
+    return NextResponse.json({ ok: true, ignored: "sms-shaped but unparseable" });
+  }
 
   const callId = String(
     payload.id ?? payload.call_id ?? payload.resource_id ?? "",
