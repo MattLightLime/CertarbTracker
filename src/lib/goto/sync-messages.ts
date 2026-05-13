@@ -247,18 +247,39 @@ export async function syncGotoMessages(
     },
   );
 
-  // When everything succeeded but zero messages came back, show the response
-  // shape inline so we can confirm whether the API legitimately had nothing
-  // or our parser is missing the right field name.
+  // When zero messages come back, ALWAYS surface what happened so we can
+  // tell apart: (a) every request 4xx'd silently, (b) responses came back
+  // 200 but with field names we don't parse, (c) the API legitimately had
+  // no messages in window.
   let zeroResultHint: string | undefined;
-  if (errors === 0 && listed.messages.length === 0 && listed.shapeSample) {
-    const s = listed.shapeSample;
-    zeroResultHint =
-      `Got 0 messages. First response top-level keys: [${s.topLevelKeys.join(", ")}]. ` +
-      (s.firstItemKeys
-        ? `First item keys: [${s.firstItemKeys.join(", ")}]. `
-        : `No array field found in response. `) +
-      `Snippet: ${s.rawSnippet.slice(0, 200)}`;
+  if (errors === 0 && listed.messages.length === 0) {
+    const summary = summarizeAttempts(listed.attempts);
+    const statusStr = Object.entries(summary.by_status)
+      .map(([k, v]) => `${v}×${k}`)
+      .join(", ");
+    const parts = [
+      `Got 0 messages from ${summary.total} request${summary.total === 1 ? "" : "s"} (statuses: ${statusStr || "none"}).`,
+    ];
+    if (listed.shapeSample) {
+      const s = listed.shapeSample;
+      parts.push(
+        `First 200 response: top-level keys [${s.topLevelKeys.join(", ")}]` +
+          (s.firstItemKeys ? `, first item keys [${s.firstItemKeys.join(", ")}]` : `, no array field found`) +
+          `. Snippet: ${s.rawSnippet.slice(0, 200)}`,
+      );
+    } else {
+      // No 200 response anywhere — find the first non-200 attempt's body snippet.
+      const failed = listed.attempts.find((a) => a.status !== 200);
+      if (failed) {
+        parts.push(
+          `No 2xx responses. First failure (${failed.status}) for owner ${failed.ownerPhone} ` +
+            `(${failed.contactCount} contacts): ${failed.snippet.slice(0, 250)}`,
+        );
+      } else {
+        parts.push("No requests were made (check that owner + contact lists aren't empty).");
+      }
+    }
+    zeroResultHint = parts.join(" ");
   }
 
   return {
