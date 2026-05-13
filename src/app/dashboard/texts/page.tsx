@@ -83,8 +83,11 @@ export default async function TextsPage({
   if (filter) query = query.not("contact_phone_normalized", "in", filter);
 
   // Pull enough rows to group at least PAGE_SIZE threads on this page.
+  // Supabase types FK joins as arrays regardless of cardinality — runtime is
+  // an object for many-to-one, hence the unknown cast (matches the convention
+  // in leads/page.tsx).
   const { data: rawRows } = await query.limit(PAGE_SIZE * 6);
-  const rows = (rawRows ?? []) as MessageRow[];
+  const rows = (rawRows ?? []) as unknown as MessageRow[];
 
   // Group by contact phone (most-recent message wins per thread).
   const threads = new Map<
@@ -292,7 +295,7 @@ async function ThreadView({ phone }: { phone: string }) {
   }
 
   const { data: messages } = await query;
-  const rows = (messages ?? []) as MessageRow[];
+  const rows = (messages ?? []) as unknown as MessageRow[];
   const display = rows[0]?.contact_name || formatPhone(phoneNorm) || phoneNorm || phone;
 
   return (
