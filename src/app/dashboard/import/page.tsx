@@ -85,12 +85,12 @@ export default async function ImportPage() {
       <section className="rounded-lg border border-border p-6">
         <h2 className="mb-3 text-base font-medium">GoTo Connect text sync</h2>
         <p className="mb-3 text-xs text-muted-foreground">
-          Backfill / safety net for missed webhook deliveries. GoTo&apos;s{" "}
-          <code className="rounded bg-muted px-1 py-0.5">/messaging/v1/messages</code> API
-          is conversation-scoped, so this sync iterates every (owner number ×
-          known contact) pair we have on file. <strong>New inbound texts from
-          unknown numbers arrive via the webhook, not this button.</strong>{" "}
-          Idempotent on message id. Backfill up to 30 days.
+          Account-wide SMS/MMS pull via GoTo&apos;s message-reports API — the
+          same data behind the portal&apos;s inbound-messages report. Captures
+          every text across every line; idempotent on message id. Lands in{" "}
+          <strong>Text Messages</strong>; inbound texts also create/update a
+          lead. Backfill up to 30 days. (This is a metadata log — who/when/
+          direction — not message bodies, same as the call log.)
         </p>
         <GotoTextSyncButton />
       </section>

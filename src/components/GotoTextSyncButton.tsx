@@ -5,13 +5,12 @@ import { useRouter } from "next/navigation";
 
 interface SyncResult {
   ok?: boolean;
-  owner_phones?: number;
-  known_contacts?: number;
-  messages_listed?: number;
+  window_start?: string;
+  window_end?: string;
+  reports_listed?: number;
   text_messages_upserted?: number;
   leads_upserted?: number;
   errors?: number;
-  endpoint_used?: string;
   message?: string;
 }
 
@@ -90,11 +89,8 @@ export function GotoTextSyncButton() {
           {result.ok ? (
             <>
               <div>
-                Queried <strong>{result.owner_phones ?? 0}</strong> owner number
-                {result.owner_phones === 1 ? "" : "s"} ×{" "}
-                <strong>{result.known_contacts ?? 0}</strong> known contact
-                {result.known_contacts === 1 ? "" : "s"} · listed{" "}
-                {result.messages_listed ?? 0} messages · upserted{" "}
+                Listed <strong>{result.reports_listed ?? 0}</strong> message
+                {result.reports_listed === 1 ? "" : "s"} · upserted{" "}
                 {result.text_messages_upserted ?? 0} texts,{" "}
                 {result.leads_upserted ?? 0} leads
                 {result.errors ? ` · ${result.errors} errors` : ""}

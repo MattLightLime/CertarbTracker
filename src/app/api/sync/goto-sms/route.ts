@@ -10,9 +10,10 @@ export const maxDuration = 300;
 /**
  * POST /api/sync/goto-sms?days=N
  *
- * Account-wide GoTo SMS/MMS sync. Mirrors /api/sync/goto. With ?days=N (1-30),
- * backfills the last N days. Without, uses the incremental cursor from
- * data_sync_log (sync_type='goto_messages_pull'), capped at 7 days.
+ * Account-wide GoTo SMS/MMS sync via the message-reports BFF. Mirrors
+ * /api/sync/goto. With ?days=N (1-30), backfills the last N days. Without,
+ * uses the incremental cursor from data_sync_log
+ * (sync_type='goto_messages_pull'), capped at 30 days.
  */
 export async function POST(req: Request) {
   const auth = createSupabaseServer();
