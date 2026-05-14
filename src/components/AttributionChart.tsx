@@ -10,6 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import type { TooltipProps } from "recharts";
 
 export interface AttributionChartDatum {
   source: string;
@@ -81,15 +82,10 @@ function CountPill(fill: string) {
 }
 
 function makeTooltip(countLabel: string, valueLabel: string) {
-  function ChartTooltip({
-    active,
-    payload,
-  }: {
-    active?: boolean;
-    payload?: Array<{ payload: AttributionChartDatum }>;
-  }) {
+  function ChartTooltip({ active, payload }: TooltipProps<number, string>) {
     if (!active || !payload || payload.length === 0) return null;
-    const d = payload[0].payload;
+    const d = payload[0].payload as AttributionChartDatum | undefined;
+    if (!d) return null;
     return (
       <div className="rounded-lg border border-border bg-background px-3 py-2 text-xs shadow-sm">
         <div className="font-medium">{d.source}</div>
