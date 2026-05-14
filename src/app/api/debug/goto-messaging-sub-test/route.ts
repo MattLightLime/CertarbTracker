@@ -123,59 +123,89 @@ export async function GET() {
     );
   }
 
-  // Confirm the endpoint still exists + reports current subscriptions.
-  await probe("GET messaging/v1/subscriptions (existence + current subs)", "GET", "https://api.goto.com/messaging/v1/subscriptions");
+  const testOwners = ownerPhones.slice(0, 2);
 
-  // The real test. Prior runs established: ownerPhoneNumber is accepted (and
-  // singular, not a list), but the RAW channelId is rejected "Invalid
-  // ChannelId". GoTo's notification API wants the channelId prefixed with
-  // "Webhook." so it's resolved as a webhook channel (call-history happens to
-  // tolerate the raw id; messaging/v1 evidently doesn't). So this run leads
-  // with the prefixed channelId, keeps one raw attempt for contrast.
+  // Prior runs established: ownerPhoneNumber is accepted, but messaging/v1
+  // rejects our channelId (raw AND "Webhook."-prefixed) as "Invalid ChannelId"
+  // — that channel came from the call-setup notification-channel API, and
+  // messaging doesn't recognize it. Still NOT a 403, so this is a wrong-
+  // channel-reference problem, not the ownership wall.
   //
-  // A 2xx = viable per-line; a 403 "Forbidden access to phone number" = same
-  // ownership wall as the read API.
-  const testOwners = ownerPhones.slice(0, 3);
-  const prefixedChannelId = `Webhook.${channelId}`;
-  for (const owner of testOwners) {
+  // This run hunts for the channel messaging WILL accept:
+  //   1. List existing notification channels — see ids + types.
+  //   2. Probe a messaging-namespaced channel API.
+  //   3. Create a FRESH channel and immediately try the subscription with it.
+
+  // ── 1. What channels exist + what shape are their ids?
+  await probe("GET notification-channel/v1/channels (list)", "GET", "https://api.goto.com/notification-channel/v1/channels");
+
+  // ── 2. Does messaging have its own channel API?
+  await probe("GET messaging/v1/channels", "GET", "https://api.goto.com/messaging/v1/channels");
+  await probe("GET messaging/v1/notification-channels", "GET", "https://api.goto.com/messaging/v1/notification-channels");
+
+  // ── 3. Create a fresh notification channel, then test the subscription
+  //       against THAT id immediately (rules out a stale/wrong-type channel).
+  let freshChannelId: string | null = null;
+  const createRes = await fetch("https://api.goto.com/notification-channel/v1/channels", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      channelType: "Webhook",
+      channelData: { webhookUrl: "https://certarb-web-tracking.vercel.app/api/webhooks/goto" },
+    }),
+  });
+  const createText = await createRes.text();
+  attempts.push({
+    label: "POST notification-channel/v1/channels (fresh channel)",
+    method: "POST",
+    url: "https://api.goto.com/notification-channel/v1/channels",
+    status: createRes.status,
+    body: createText.slice(0, 500),
+  });
+  try {
+    const parsed = JSON.parse(createText) as { channelId?: string; id?: string };
+    freshChannelId = parsed.channelId ?? parsed.id ?? null;
+  } catch {
+    /* leave null */
+  }
+
+  // ── 4. Subscription attempts. Try the fresh channel id + the stored one,
+  //       each raw and "Webhook."-prefixed, against the first owner line.
+  const owner = testOwners[0];
+  const channelCandidates: Array<{ label: string; cid: string }> = [];
+  if (freshChannelId) {
+    channelCandidates.push({ label: "fresh raw", cid: freshChannelId });
+    channelCandidates.push({ label: "fresh Webhook.", cid: `Webhook.${freshChannelId}` });
+  }
+  channelCandidates.push({ label: "stored raw", cid: channelId });
+
+  for (const cand of channelCandidates) {
     await probe(
-      `POST [Webhook.channelId + ownerPhoneNumber=${owner}]`,
+      `POST messaging/v1/subscriptions [${cand.label} channelId + ownerPhoneNumber=${owner}]`,
       "POST",
       "https://api.goto.com/messaging/v1/subscriptions",
-      { channelId: prefixedChannelId, ownerPhoneNumber: owner },
-    );
-    await probe(
-      `POST [Webhook.channelId + accountKey + ownerPhoneNumber=${owner}]`,
-      "POST",
-      "https://api.goto.com/messaging/v1/subscriptions",
-      { channelId: prefixedChannelId, accountKey, ownerPhoneNumber: owner },
+      { channelId: cand.cid, ownerPhoneNumber: owner },
     );
   }
-  // One raw-channelId attempt for contrast — confirms the prefix is the fix.
-  await probe(
-    `POST [raw channelId + ownerPhoneNumber=${testOwners[0]}] (control)`,
-    "POST",
-    "https://api.goto.com/messaging/v1/subscriptions",
-    { channelId, ownerPhoneNumber: testOwners[0] },
-  );
 
-  // Verdict — only POST responses count (the GET 200 just means the endpoint
-  // exists). 2xx on a POST = viable; 403 = ownership wall; 400 = still a
-  // body-shape problem; else inconclusive.
-  const posts = attempts.filter((a) => a.method === "POST");
-  const anyPost2xx = posts.some((a) => a.status >= 200 && a.status < 300);
-  const anyPost403 = posts.some((a) => a.status === 403);
-  const anyPost400 = posts.some((a) => a.status === 400);
+  // Verdict — only the messaging/v1/subscriptions POSTs count.
+  const subPosts = attempts.filter(
+    (a) => a.method === "POST" && a.url === "https://api.goto.com/messaging/v1/subscriptions",
+  );
+  const anyPost2xx = subPosts.some((a) => a.status >= 200 && a.status < 300);
+  const anyPost403 = subPosts.some((a) => a.status === 403);
+  const anyInvalidChannel = subPosts.some((a) => a.body.includes("Invalid ChannelId"));
   const verdict = anyPost2xx
     ? "VIABLE — a messaging subscription POST succeeded. Wire the working shape into the refresh cron."
     : anyPost403
       ? "DEAD END — 403 like the read API; messaging is ownership-gated on this credential."
-      : anyPost400
-        ? "STILL 400 — endpoint accepts POST but the body shape is wrong. Check constraintViolations in the attempts."
-        : "INCONCLUSIVE — no 2xx, 403, or 400 on any POST.";
+      : anyInvalidChannel
+        ? "CHANNEL MISMATCH — messaging won't accept our notification channel even fresh. Check the channel-list output for the id format messaging expects."
+        : "INCONCLUSIVE — see attempts.";
 
   return NextResponse.json({
-    channelId,
+    storedChannelId: channelId,
+    freshChannelId,
     accountKey_used: accountKey ? `${accountKey.slice(0, 6)}…(len ${accountKey.length})` : "(none)",
     owner_phones_tested: testOwners,
     owner_phones_total: ownerPhones.length,
