@@ -2,6 +2,7 @@ import { createSupabaseServer } from "@/lib/supabase/server";
 import { JobberImportForm } from "@/components/JobberImportForm";
 import { GotoSyncButton } from "@/components/GotoSyncButton";
 import { GotoTextSyncButton } from "@/components/GotoTextSyncButton";
+import { GotoWebhookSetup } from "@/components/GotoWebhookSetup";
 import { CallRailSyncButton } from "@/components/CallRailSyncButton";
 import { formatDateTime } from "@/lib/utils/datetime";
 
@@ -68,6 +69,17 @@ export default async function ImportPage() {
           manual pull; the dropdown lets you backfill up to 30 days at once.
         </p>
         <GotoSyncButton />
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">GoTo Connect real-time webhook</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Registers a notification channel with GoTo so call events POST to us in
+          real time, instead of waiting for the next sync. <strong>Channels expire</strong> —
+          if real-time events have stopped, hit re-register to mint a fresh one.
+          The sync buttons above remain the safety net regardless.
+        </p>
+        <GotoWebhookSetup />
       </section>
 
       <section className="rounded-lg border border-border p-6">

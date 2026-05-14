@@ -20,6 +20,31 @@ export const dynamic = "force-dynamic";
  *   https://support.callrail.com/hc/en-us/articles/201068086-Use-our-Webhooks
  */
 export async function POST(req: Request) {
+  const url = new URL(req.url);
+  const rawBody = await req.text();
+  const supabase = createSupabaseAdmin();
+
+  // Log EVERY inbound POST to data_sync_log before any processing — mirrors
+  // the GoTo webhook's raw-logging. Lets us see whether CallRail is delivering
+  // at all, and catch secret mismatches / malformed payloads. Logged before
+  // the secret check on purpose, so an unauthorized attempt still shows up.
+  const headers: Record<string, string> = {};
+  req.headers.forEach((v, k) => {
+    headers[k] = v;
+  });
+  await supabase.from("data_sync_log").insert({
+    sync_type: "callrail_webhook_event",
+    source_table: "call_records",
+    status: "completed",
+    error_details: {
+      _raw_body: rawBody.slice(0, 4000),
+      _headers: headers,
+      _query: Object.fromEntries(url.searchParams),
+      _received_at: new Date().toISOString(),
+    },
+    completed_at: new Date().toISOString(),
+  });
+
   const expected = process.env.CALLRAIL_WEBHOOK_SECRET;
   if (expected) {
     const got = req.headers.get("x-callrail-secret");
@@ -28,12 +53,17 @@ export async function POST(req: Request) {
     }
   }
 
-  const payload = await req.json().catch(() => null);
+  // JSON.parse returns `any`, matching the original `req.json()` typing so the
+  // downstream `payload.<field>` reads keep working without casts.
+  let payload;
+  try {
+    payload = rawBody ? JSON.parse(rawBody) : null;
+  } catch {
+    payload = null;
+  }
   if (!payload || typeof payload !== "object") {
     return NextResponse.json({ error: "invalid payload" }, { status: 400 });
   }
-
-  const supabase = createSupabaseAdmin();
 
   // SMS/MMS first: CallRail delivers text webhooks to the same URL with a
   // `message` body field (no `duration` / `recording_url`). Hand off to the

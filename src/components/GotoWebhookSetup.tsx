@@ -89,14 +89,29 @@ export function GotoWebhookSetup() {
               Registered: {formatDateTime(status.registered_at)}
             </div>
           )}
-          <button
-            type="button"
-            onClick={deactivate}
-            disabled={busy}
-            className="mt-2 rounded-md border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50"
-          >
-            {busy ? "Disconnecting…" : "Disconnect"}
-          </button>
+          <p className="mt-2 text-xs text-muted-foreground">
+            GoTo notification channels expire — if events have stopped, re-register
+            to mint a fresh channel. &quot;Active&quot; here only means a channel was
+            registered at some point, not that it&apos;s still alive.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              type="button"
+              onClick={activate}
+              disabled={busy}
+              className="rounded-md bg-accent px-3 py-1 text-xs font-medium text-accent-foreground hover:opacity-90 disabled:opacity-50"
+            >
+              {busy ? "Re-registering…" : "Re-register (refresh channel)"}
+            </button>
+            <button
+              type="button"
+              onClick={deactivate}
+              disabled={busy}
+              className="rounded-md border border-border px-3 py-1 text-xs hover:bg-muted disabled:opacity-50"
+            >
+              {busy ? "Disconnecting…" : "Disconnect"}
+            </button>
+          </div>
         </div>
       ) : (
         <button
