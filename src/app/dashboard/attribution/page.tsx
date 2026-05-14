@@ -196,19 +196,17 @@ export default async function AttributionPage({
         <AttributionChart
           data={won}
           title={`Won jobs & revenue by source — ${rangeLabel}`}
-          countLabel="Jobs"
+          countLabel="jobs"
           valueLabel="Revenue"
           valueColor="hsl(142.1 76.2% 36.3%)"
-          countColor="hsl(215.4 60% 52%)"
           emptyMessage="No won jobs in this window. Converted Jobber quotes matched to a lead show up here."
         />
         <AttributionChart
           data={open}
           title={`Open quotes & pipeline value by source — ${rangeLabel}`}
-          countLabel="Quotes"
+          countLabel="quotes"
           valueLabel="Quote value"
           valueColor="hsl(38 92% 50%)"
-          countColor="hsl(215.4 40% 65%)"
           emptyMessage="No open quotes in this window. Quotes not yet converted (and not archived) show up here."
         />
       </div>

@@ -4,7 +4,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Legend,
+  LabelList,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -20,21 +20,95 @@ export interface AttributionChartDatum {
 interface Props {
   data: AttributionChartDatum[];
   title: string;
-  /** Legend/tooltip label for the count series (e.g. "Jobs", "Quotes"). */
+  /** Noun for the count, used in the tooltip (e.g. "jobs", "quotes"). */
   countLabel: string;
-  /** Legend/tooltip label for the dollar series (e.g. "Revenue", "Quote value"). */
+  /** Label for the dollar value, used in the tooltip (e.g. "Revenue"). */
   valueLabel: string;
   /** Bar fill for the dollar series. */
   valueColor: string;
-  /** Bar fill for the count series. */
-  countColor: string;
   emptyMessage: string;
 }
 
+interface CountLabelProps {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  value?: number;
+}
+
 /**
- * Dual-axis bar chart of a count + a dollar total per attribution source.
- * Left axis = dollars, right axis = count. Caller does the aggregation and
- * passes already-summed { source, count, value } rows; this component just
+ * Renders the count as a highlighted white pill inside (near the top of) each
+ * revenue bar. Falls back to sitting just above the bar when the bar is too
+ * short to hold the pill.
+ */
+function CountPill(fill: string) {
+  function Pill({ x = 0, y = 0, width = 0, height = 0, value }: CountLabelProps) {
+    if (value == null) return null;
+    const text = String(value);
+    const cx = x + width / 2;
+    const pillH = 17;
+    const pillW = Math.max(20, text.length * 7 + 12);
+    const fitsInside = height > pillH + 6;
+    const cy = fitsInside ? y + pillH / 2 + 4 : y - pillH / 2 - 2;
+    return (
+      <g>
+        <rect
+          x={cx - pillW / 2}
+          y={cy - pillH / 2}
+          width={pillW}
+          height={pillH}
+          rx={8}
+          fill="#ffffff"
+          stroke={fill}
+          strokeWidth={1}
+        />
+        <text
+          x={cx}
+          y={cy}
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize={11}
+          fontWeight={700}
+          fill={fill}
+        >
+          {text}
+        </text>
+      </g>
+    );
+  }
+  return Pill;
+}
+
+function makeTooltip(countLabel: string, valueLabel: string) {
+  function ChartTooltip({
+    active,
+    payload,
+  }: {
+    active?: boolean;
+    payload?: Array<{ payload: AttributionChartDatum }>;
+  }) {
+    if (!active || !payload || payload.length === 0) return null;
+    const d = payload[0].payload;
+    return (
+      <div className="rounded-lg border border-border bg-background px-3 py-2 text-xs shadow-sm">
+        <div className="font-medium">{d.source}</div>
+        <div className="mt-0.5 text-muted-foreground">
+          {valueLabel}: ${d.value.toLocaleString()}
+        </div>
+        <div className="text-muted-foreground">
+          {d.count.toLocaleString()} {countLabel}
+        </div>
+      </div>
+    );
+  }
+  return ChartTooltip;
+}
+
+/**
+ * Single-bar-per-source chart: bar height = dollar value, with the count
+ * rendered as a highlighted pill inside the bar. Caller does the aggregation
+ * and passes already-summed { source, count, value } rows; this component
  * drops empty rows and sorts by value descending.
  */
 export function AttributionChart({
@@ -43,7 +117,6 @@ export function AttributionChart({
   countLabel,
   valueLabel,
   valueColor,
-  countColor,
   emptyMessage,
 }: Props) {
   const rows = data
@@ -52,50 +125,42 @@ export function AttributionChart({
 
   return (
     <div className="rounded-lg border border-border p-4">
-      <h2 className="mb-3 text-base font-medium">{title}</h2>
+      <h2 className="mb-1 text-base font-medium">{title}</h2>
       {rows.length === 0 ? (
         <div className="py-12 text-center text-sm text-muted-foreground">
           {emptyMessage}
         </div>
       ) : (
-        <ResponsiveContainer width="100%" height={340}>
-          <BarChart data={rows} margin={{ top: 8, right: 16, bottom: 64, left: 8 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="hsl(214.3 31.8% 91.4%)" vertical={false} />
-            <XAxis
-              dataKey="source"
-              angle={-35}
-              textAnchor="end"
-              interval={0}
-              height={64}
-              tick={{ fontSize: 11 }}
-            />
-            <YAxis
-              yAxisId="value"
-              tickFormatter={(v: number) => `$${(v / 1000).toLocaleString()}k`}
-              tick={{ fontSize: 11 }}
-              width={56}
-            />
-            <YAxis
-              yAxisId="count"
-              orientation="right"
-              allowDecimals={false}
-              tick={{ fontSize: 11 }}
-              width={36}
-            />
-            <Tooltip
-              formatter={(value: number, name: string) =>
-                name === valueLabel
-                  ? [`$${Number(value).toLocaleString()}`, name]
-                  : [Number(value).toLocaleString(), name]
-              }
-              labelClassName="font-medium"
-              contentStyle={{ fontSize: 12, borderRadius: 8 }}
-            />
-            <Legend wrapperStyle={{ fontSize: 12 }} />
-            <Bar yAxisId="value" dataKey="value" name={valueLabel} fill={valueColor} radius={[3, 3, 0, 0]} />
-            <Bar yAxisId="count" dataKey="count" name={countLabel} fill={countColor} radius={[3, 3, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
+        <>
+          <p className="mb-3 text-xs text-muted-foreground">
+            Bar height is {valueLabel.toLowerCase()}; the pill shows {countLabel} count.
+          </p>
+          <ResponsiveContainer width="100%" height={340}>
+            <BarChart data={rows} margin={{ top: 16, right: 16, bottom: 64, left: 8 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="hsl(214.3 31.8% 91.4%)" vertical={false} />
+              <XAxis
+                dataKey="source"
+                angle={-35}
+                textAnchor="end"
+                interval={0}
+                height={64}
+                tick={{ fontSize: 11 }}
+              />
+              <YAxis
+                tickFormatter={(v: number) => `$${(v / 1000).toLocaleString()}k`}
+                tick={{ fontSize: 11 }}
+                width={56}
+              />
+              <Tooltip
+                content={makeTooltip(countLabel, valueLabel)}
+                cursor={{ fill: "hsl(210 40% 96.1%)" }}
+              />
+              <Bar dataKey="value" name={valueLabel} fill={valueColor} radius={[3, 3, 0, 0]}>
+                <LabelList dataKey="count" content={CountPill(valueColor)} />
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </>
       )}
     </div>
   );
