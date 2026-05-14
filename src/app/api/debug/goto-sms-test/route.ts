@@ -161,7 +161,12 @@ export async function GET(req: Request) {
     ok: true,
     accountKey_used: accountKey ? `${accountKey.slice(0, 6)}…(len ${accountKey.length})` : "(none)",
     token_hint: tokens.access_token ? `len ${tokens.access_token.length}` : "(none)",
-    token_scopes: tokenDecoded?.scope ?? tokenDecoded?.scp ?? tokenDecoded?.scopes ?? null,
+    token_scopes:
+      tokenDecoded?.sc ??
+      tokenDecoded?.scope ??
+      tokenDecoded?.scp ??
+      tokenDecoded?.scopes ??
+      null,
     token_subject: tokenDecoded?.sub ?? null,
     token_issued_at: tokenDecoded?.iat
       ? new Date(Number(tokenDecoded.iat) * 1000).toISOString()
