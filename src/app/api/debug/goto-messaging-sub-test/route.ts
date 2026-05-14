@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { createSupabaseAdmin } from "@/lib/supabase/admin";
 import { getGotoAccessToken } from "@/lib/goto/auth";
-import { getGotoUserInfo, listGotoUserKeys } from "@/lib/goto/calls";
+import { getGotoUserInfo } from "@/lib/goto/calls";
+import { normalizePhone } from "@/lib/utils/phone";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,7 +56,28 @@ export async function GET() {
   const tokens = await getGotoAccessToken(supabase);
   const info = await getGotoUserInfo(tokens);
   const accountKey = (info.accountKey ?? "").trim();
-  const userKeys = await listGotoUserKeys(tokens, accountKey).catch(() => [] as string[]);
+
+  // Owner phone numbers — the messaging subscription endpoint needs one per
+  // request (the first probe's 400 named ownerPhoneNumber). Pulled the same
+  // way the SMS sync does: tracking_numbers (goto/null) + lead_sources.
+  const ownerSet = new Set<string>();
+  const { data: tn } = await supabase
+    .from("tracking_numbers")
+    .select("phone_normalized, source_system");
+  for (const t of tn ?? []) {
+    const sys = (t.source_system as string | null)?.toLowerCase() ?? null;
+    if (sys && sys !== "goto") continue;
+    if (t.phone_normalized) ownerSet.add(`+1${t.phone_normalized}`);
+  }
+  const { data: ls } = await supabase
+    .from("lead_sources")
+    .select("goto_number")
+    .not("goto_number", "is", null);
+  for (const s of ls ?? []) {
+    const n = normalizePhone(s.goto_number ?? null);
+    if (n) ownerSet.add(`+1${n}`);
+  }
+  const ownerPhones = [...ownerSet];
 
   const headers = {
     Authorization: `Bearer ${tokens.access_token}`,
@@ -94,62 +116,64 @@ export async function GET() {
     });
   };
 
-  // 1. Existence probes — GET each candidate subscriptions endpoint. A 405
-  //    means "exists, wrong method"; 404 means the path is wrong.
-  await probe("exists? messaging/v1/subscriptions", "GET", "https://api.goto.com/messaging/v1/subscriptions");
-  await probe("exists? messaging-events/v1/subscriptions", "GET", "https://api.goto.com/messaging-events/v1/subscriptions");
-  await probe("exists? messaging-history/v1/subscriptions", "GET", "https://api.goto.com/messaging-history/v1/subscriptions");
-
-  // 2. Create-subscription attempts. Body shapes mirror the call-history
-  //    subscription ({ channelId, accountKey, userKeys }), plus the
-  //    "Webhook." channelId prefix variant the call-events API needed.
-  const channelVariants = [channelId, `Webhook.${channelId}`];
-  const bodyShapes = (cid: string): Array<{ label: string; body: unknown }> => [
-    { label: "channelId+accountKey", body: { channelId: cid, accountKey } },
-    { label: "channelId+accountKey+userKeys", body: { channelId: cid, accountKey, userKeys } },
-    { label: "channelId+accountKey+events", body: { channelId: cid, accountKey, events: ["MESSAGE_RECEIVED", "MESSAGE_SENT"] } },
-  ];
-
-  for (const cid of channelVariants) {
-    for (const shape of bodyShapes(cid)) {
-      await probe(
-        `POST messaging/v1/subscriptions [${shape.label}, cid=${cid === channelId ? "raw" : "Webhook."}]`,
-        "POST",
-        "https://api.goto.com/messaging/v1/subscriptions",
-        shape.body,
-      );
-    }
+  if (ownerPhones.length === 0) {
+    return NextResponse.json(
+      { error: "no GoTo owner phones found in tracking_numbers / lead_sources" },
+      { status: 400 },
+    );
   }
 
-  // 3. messaging-events variant (mirrors call-events-report naming).
+  // Confirm the endpoint still exists + reports current subscriptions.
+  await probe("GET messaging/v1/subscriptions (existence + current subs)", "GET", "https://api.goto.com/messaging/v1/subscriptions");
+
+  // The real test: POST a subscription WITH ownerPhoneNumber. The prior run's
+  // 400 named ownerPhoneNumber as the missing/invalid field. Try the first
+  // few owner lines + a couple of body shapes. A 2xx = viable per-line; a 403
+  // "Forbidden access to phone number" = same ownership wall as the read API.
+  const testOwners = ownerPhones.slice(0, 3);
+  for (const owner of testOwners) {
+    await probe(
+      `POST messaging/v1/subscriptions [channelId + ownerPhoneNumber=${owner}]`,
+      "POST",
+      "https://api.goto.com/messaging/v1/subscriptions",
+      { channelId, ownerPhoneNumber: owner },
+    );
+    await probe(
+      `POST messaging/v1/subscriptions [channelId + accountKey + ownerPhoneNumber=${owner}]`,
+      "POST",
+      "https://api.goto.com/messaging/v1/subscriptions",
+      { channelId, accountKey, ownerPhoneNumber: owner },
+    );
+  }
+
+  // Also try the plural form in case it takes a list.
   await probe(
-    "POST messaging-events/v1/subscriptions [channelId+accountKey]",
+    "POST messaging/v1/subscriptions [channelId + ownerPhoneNumbers list]",
     "POST",
-    "https://api.goto.com/messaging-events/v1/subscriptions",
-    { channelId, accountKey },
+    "https://api.goto.com/messaging/v1/subscriptions",
+    { channelId, ownerPhoneNumbers: testOwners },
   );
 
-  // 4. Channel-scoped subscription path.
-  await probe(
-    "POST notification-channel/v1/channels/{id}/subscriptions [type=messaging]",
-    "POST",
-    `https://api.goto.com/notification-channel/v1/channels/${encodeURIComponent(channelId)}/subscriptions`,
-    { type: "messaging", accountKey },
-  );
-
-  // Quick verdict.
-  const any2xx = attempts.some((a) => a.status >= 200 && a.status < 300);
-  const anyForbidden = attempts.some((a) => a.status === 403);
-  const verdict = any2xx
-    ? "VIABLE — at least one messaging-subscription request succeeded; wire it into the refresh cron."
-    : anyForbidden
+  // Verdict — only POST responses count (the GET 200 just means the endpoint
+  // exists). 2xx on a POST = viable; 403 = ownership wall; 400 = still a
+  // body-shape problem; else inconclusive.
+  const posts = attempts.filter((a) => a.method === "POST");
+  const anyPost2xx = posts.some((a) => a.status >= 200 && a.status < 300);
+  const anyPost403 = posts.some((a) => a.status === 403);
+  const anyPost400 = posts.some((a) => a.status === 400);
+  const verdict = anyPost2xx
+    ? "VIABLE — a messaging subscription POST succeeded. Wire the working shape into the refresh cron."
+    : anyPost403
       ? "DEAD END — 403 like the read API; messaging is ownership-gated on this credential."
-      : "INCONCLUSIVE — no 2xx and no 403; likely the subscription path is something we haven't tried.";
+      : anyPost400
+        ? "STILL 400 — endpoint accepts POST but the body shape is wrong. Check constraintViolations in the attempts."
+        : "INCONCLUSIVE — no 2xx, 403, or 400 on any POST.";
 
   return NextResponse.json({
     channelId,
     accountKey_used: accountKey ? `${accountKey.slice(0, 6)}…(len ${accountKey.length})` : "(none)",
-    user_count: userKeys.length,
+    owner_phones_tested: testOwners,
+    owner_phones_total: ownerPhones.length,
     verdict,
     attempts,
   });
