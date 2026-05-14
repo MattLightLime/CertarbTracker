@@ -126,32 +126,37 @@ export async function GET() {
   // Confirm the endpoint still exists + reports current subscriptions.
   await probe("GET messaging/v1/subscriptions (existence + current subs)", "GET", "https://api.goto.com/messaging/v1/subscriptions");
 
-  // The real test: POST a subscription WITH ownerPhoneNumber. The prior run's
-  // 400 named ownerPhoneNumber as the missing/invalid field. Try the first
-  // few owner lines + a couple of body shapes. A 2xx = viable per-line; a 403
-  // "Forbidden access to phone number" = same ownership wall as the read API.
+  // The real test. Prior runs established: ownerPhoneNumber is accepted (and
+  // singular, not a list), but the RAW channelId is rejected "Invalid
+  // ChannelId". GoTo's notification API wants the channelId prefixed with
+  // "Webhook." so it's resolved as a webhook channel (call-history happens to
+  // tolerate the raw id; messaging/v1 evidently doesn't). So this run leads
+  // with the prefixed channelId, keeps one raw attempt for contrast.
+  //
+  // A 2xx = viable per-line; a 403 "Forbidden access to phone number" = same
+  // ownership wall as the read API.
   const testOwners = ownerPhones.slice(0, 3);
+  const prefixedChannelId = `Webhook.${channelId}`;
   for (const owner of testOwners) {
     await probe(
-      `POST messaging/v1/subscriptions [channelId + ownerPhoneNumber=${owner}]`,
+      `POST [Webhook.channelId + ownerPhoneNumber=${owner}]`,
       "POST",
       "https://api.goto.com/messaging/v1/subscriptions",
-      { channelId, ownerPhoneNumber: owner },
+      { channelId: prefixedChannelId, ownerPhoneNumber: owner },
     );
     await probe(
-      `POST messaging/v1/subscriptions [channelId + accountKey + ownerPhoneNumber=${owner}]`,
+      `POST [Webhook.channelId + accountKey + ownerPhoneNumber=${owner}]`,
       "POST",
       "https://api.goto.com/messaging/v1/subscriptions",
-      { channelId, accountKey, ownerPhoneNumber: owner },
+      { channelId: prefixedChannelId, accountKey, ownerPhoneNumber: owner },
     );
   }
-
-  // Also try the plural form in case it takes a list.
+  // One raw-channelId attempt for contrast — confirms the prefix is the fix.
   await probe(
-    "POST messaging/v1/subscriptions [channelId + ownerPhoneNumbers list]",
+    `POST [raw channelId + ownerPhoneNumber=${testOwners[0]}] (control)`,
     "POST",
     "https://api.goto.com/messaging/v1/subscriptions",
-    { channelId, ownerPhoneNumbers: testOwners },
+    { channelId, ownerPhoneNumber: testOwners[0] },
   );
 
   // Verdict — only POST responses count (the GET 200 just means the endpoint
