@@ -93,69 +93,75 @@ export function parseCallRailSms(payload: Record<string, unknown>): ParsedSms | 
 // -----------------------------------------------------------------------------
 
 /**
- * Returns true if the GoTo payload looks like a messaging event (vs. a call).
- * GoTo voice events come on `state.participants` + `metadata.callCreated`;
- * messaging events carry `state.body` / `state.text` and a messageId.
+ * Detects GoTo messaging webhook events. Per GoTo's documented payload, a
+ * messaging notification carries `source: "messaging"` at the top level —
+ * that's the authoritative discriminator. Call events never have it.
  */
 export function isGotoSmsPayload(payload: Record<string, unknown>): boolean {
-  const meta = (payload.metadata ?? {}) as Record<string, unknown>;
-  const state = (payload.state ?? {}) as Record<string, unknown>;
-  if (typeof state.body === "string" || typeof state.text === "string") return true;
-  if (typeof payload.body === "string" && typeof payload.from !== "undefined") return true;
-  const type = String(meta.type ?? state.type ?? "").toUpperCase();
-  if (type === "MESSAGE" || type === "SMS" || type === "MMS") return true;
-  if (meta.messageId || payload.messageId) return true;
-  return false;
+  return payload.source === "messaging";
 }
 
+/**
+ * Parses GoTo's documented messaging webhook payload:
+ *   {
+ *     source: "messaging", type: "message",
+ *     content: {
+ *       ownerPhoneNumber, contactPhoneNumbers[], authorPhoneNumber,
+ *       id, timestamp, direction: "IN" | "OUT", body,
+ *       media: [{ id, filename, contentType, size }]
+ *     }
+ *   }
+ * `direction` is relative to the owner line: OUT = we sent it, IN = the
+ * customer sent it. `ownerPhoneNumber` is our GoTo line; the customer is the
+ * author (inbound) or the recipient in contactPhoneNumbers (outbound).
+ */
 export function parseGotoSms(payload: Record<string, unknown>): ParsedSms | null {
-  const meta = (payload.metadata ?? {}) as Record<string, unknown>;
-  const state = (payload.state ?? {}) as Record<string, unknown>;
+  const content = (payload.content ?? {}) as Record<string, unknown>;
 
-  const externalId = String(
-    meta.messageId ?? state.id ?? payload.messageId ?? payload.id ?? "",
-  );
+  const externalId = String(content.id ?? "");
   if (!externalId) return null;
 
-  const direction = String(meta.direction ?? state.direction ?? payload.direction ?? "")
-    .toUpperCase() === "OUTBOUND"
-    ? "outbound"
-    : "inbound";
+  const direction =
+    String(content.direction ?? "").toUpperCase() === "OUT" ? "outbound" : "inbound";
 
-  const body = String(state.body ?? state.text ?? payload.body ?? payload.text ?? "");
+  const ownerPhone =
+    typeof content.ownerPhoneNumber === "string" ? content.ownerPhoneNumber : null;
+  const authorPhone =
+    typeof content.authorPhoneNumber === "string" ? content.authorPhoneNumber : null;
+  const contactList = Array.isArray(content.contactPhoneNumbers)
+    ? (content.contactPhoneNumbers as unknown[]).filter(
+        (p): p is string => typeof p === "string",
+      )
+    : [];
 
-  // GoTo can express from/to as objects or strings; arrays for multi-recipient.
-  const fromObj = state.from ?? payload.from;
-  const toObj = state.to ?? payload.to;
-  const fromRaw = pickPhone(fromObj);
-  const toRaw = pickPhone(Array.isArray(toObj) ? toObj[0] : toObj);
+  // Customer side: inbound → the author is the customer; outbound → the
+  // recipient in contactPhoneNumbers. Guard against author === owner.
+  let contactRaw: string | null =
+    direction === "outbound" ? contactList[0] ?? null : authorPhone;
+  if (contactRaw && ownerPhone && contactRaw === ownerPhone) {
+    contactRaw = contactList.find((p) => p !== ownerPhone) ?? null;
+  }
 
-  const contactRaw = direction === "outbound" ? toRaw : fromRaw;
-  const trackingRaw = direction === "outbound" ? fromRaw : toRaw;
-
-  const media = Array.isArray(state.media ?? payload.media)
-    ? ((state.media ?? payload.media) as unknown[])
-        .map((m) => (typeof m === "string" ? m : String((m as Record<string, unknown>)?.url ?? "")))
+  // GoTo's webhook media carries metadata only (id/filename/contentType/size),
+  // no direct URL — store filenames so the UI has something to show; the full
+  // metadata stays in raw_payload.
+  const media = Array.isArray(content.media)
+    ? (content.media as Array<Record<string, unknown>>)
+        .map((m) => (typeof m?.filename === "string" ? m.filename : String(m?.id ?? "")))
         .filter(Boolean)
     : null;
-
-  const dateStr = String(
-    meta.timestamp ?? state.timestamp ?? meta.createdAt ?? payload.timestamp ?? new Date().toISOString(),
-  );
-
-  const contactName = pickName(direction === "outbound" ? toObj : fromObj);
 
   return {
     externalId,
     direction,
     contactPhoneRaw: contactRaw,
     contactPhoneNorm: normalizePhone(contactRaw),
-    trackingRaw,
-    trackingNorm: normalizePhone(trackingRaw),
-    body,
+    trackingRaw: ownerPhone,
+    trackingNorm: normalizePhone(ownerPhone),
+    body: String(content.body ?? ""),
     mediaUrls: media && media.length ? media : null,
-    messageDate: dateStr,
-    contactName,
+    messageDate: String(content.timestamp ?? new Date().toISOString()),
+    contactName: null,
   };
 }
 
@@ -255,22 +261,4 @@ function deriveMarket(parsed: ParsedSms): string | null {
   if (state === "NC" || city.includes("greensboro")) return "greensboro";
   if (state === "GA" || city.includes("atlanta")) return "atlanta";
   return null;
-}
-
-function pickPhone(obj: unknown): string | null {
-  if (!obj) return null;
-  if (typeof obj === "string") return obj;
-  if (typeof obj === "object" && obj !== null) {
-    const o = obj as Record<string, unknown>;
-    const v = o.number ?? o.phone ?? o.phoneNumber ?? o.value;
-    if (typeof v === "string") return v;
-  }
-  return null;
-}
-
-function pickName(obj: unknown): string | null {
-  if (!obj || typeof obj !== "object") return null;
-  const o = obj as Record<string, unknown>;
-  const v = o.name ?? o.displayName;
-  return typeof v === "string" ? v : null;
 }
