@@ -18,6 +18,10 @@
       "schedule": "0 6 * * *"
     },
     {
+      "path": "/api/cron/refresh-goto-webhook",
+      "schedule": "0 4 * * *"
+    },
+    {
       "path": "/api/cron/sync-callrail",
       "schedule": "30 5 * * *"
     },
