@@ -31,12 +31,17 @@ interface Props {
 }
 
 interface CountLabelProps {
-  x?: number;
-  y?: number;
-  width?: number;
-  height?: number;
-  value?: number;
+  x?: string | number;
+  y?: string | number;
+  width?: string | number;
+  height?: string | number;
+  value?: string | number;
 }
+
+const num = (v: string | number | undefined, fallback = 0): number => {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
 
 /**
  * Renders the count as a highlighted white pill inside (near the top of) each
@@ -44,9 +49,13 @@ interface CountLabelProps {
  * short to hold the pill.
  */
 function CountPill(fill: string) {
-  function Pill({ x = 0, y = 0, width = 0, height = 0, value }: CountLabelProps) {
-    if (value == null) return null;
-    const text = String(value);
+  function Pill(props: CountLabelProps) {
+    if (props.value == null) return null;
+    const x = num(props.x);
+    const y = num(props.y);
+    const width = num(props.width);
+    const height = num(props.height);
+    const text = String(props.value);
     const cx = x + width / 2;
     const pillH = 17;
     const pillW = Math.max(20, text.length * 7 + 12);
