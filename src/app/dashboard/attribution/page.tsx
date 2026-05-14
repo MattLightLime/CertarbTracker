@@ -3,6 +3,7 @@ import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
 import { formatDate } from "@/lib/utils/datetime";
 import { RunMatchingButton } from "@/components/RunMatchingButton";
+import { AttributionChart } from "@/components/AttributionChart";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,10 @@ export default async function AttributionPage({
   searchParams: SearchParams;
 }) {
   const supabase = createSupabaseServer();
+
+  const { data: summary } = await supabase
+    .from("v_attribution_summary")
+    .select("source_name, won_jobs, won_revenue");
 
   const { data: quotes } = await supabase
     .from("jobber_quotes")
@@ -48,6 +53,8 @@ export default async function AttributionPage({
         </div>
         <RunMatchingButton />
       </header>
+
+      <AttributionChart data={summary ?? []} />
 
       <div className="flex gap-2 text-sm">
         {[
