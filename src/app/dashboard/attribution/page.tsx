@@ -2,10 +2,40 @@ import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
 import { formatDate } from "@/lib/utils/datetime";
+import { jobberRawSourceToSlug } from "@/lib/utils/jobber-source-map";
 import { RunMatchingButton } from "@/components/RunMatchingButton";
 import { AttributionChart, type AttributionChartDatum } from "@/components/AttributionChart";
 
 export const dynamic = "force-dynamic";
+
+// Confidence we assign to a quote attributed purely off Jobber's own
+// lead_source tag (no lead match). Display-only — not persisted.
+const JOBBER_TAG_CONFIDENCE = 0.55;
+
+type SourceKind = "match" | "tag" | "none";
+
+/**
+ * Resolve a quote's attribution source for display.
+ *   1. A real lead-quote match wins — that's the strongest signal.
+ *   2. Else fall back to Jobber's own lead_source tag: a recognized channel
+ *      (Google, Facebook, magazines, …) attributes to that source; a
+ *      "referral" tag gets its own "Referrals" bucket.
+ *   3. Everything else — unrecognized tag, blank tag, matched-but-sourceless
+ *      lead — rolls into "Other".
+ */
+function resolveSource(
+  leadSourceRaw: string | null | undefined,
+  matchedSourceName: string | null | undefined,
+  slugToDisplay: Map<string, string>,
+): { name: string; kind: SourceKind } {
+  if (matchedSourceName) return { name: matchedSourceName, kind: "match" };
+  const slug = jobberRawSourceToSlug(leadSourceRaw);
+  if (slug === "referral") return { name: "Referrals", kind: "tag" };
+  if (slug && slugToDisplay.has(slug)) {
+    return { name: slugToDisplay.get(slug) ?? "Other", kind: "tag" };
+  }
+  return { name: "Other", kind: "none" };
+}
 
 type RangeKey = "7d" | "30d" | "all";
 
@@ -47,6 +77,7 @@ function buildHref(params: SearchParams, patch: Partial<SearchParams>): string {
 interface QuoteAggRow {
   total: number | string | null;
   status: string | null;
+  lead_source_raw: string | null;
   lead_quote_matches?: {
     status: string;
     leads: { lead_sources?: { display_name: string } | null } | null;
@@ -55,7 +86,8 @@ interface QuoteAggRow {
 
 /**
  * Pull every jobber_quote in the window (paginated past the 1000-row cap) with
- * just the fields the charts need: total, status, and the attributed source.
+ * just the fields the charts need: total, status, Jobber's lead_source tag,
+ * and the attributed source.
  */
 async function fetchQuotesForCharts(
   supabase: ReturnType<typeof createSupabaseServer>,
@@ -67,7 +99,7 @@ async function fetchQuotesForCharts(
     let q = supabase
       .from("jobber_quotes")
       .select(
-        "total, status, lead_quote_matches(status, leads:lead_id(lead_sources:lead_source_id(display_name)))",
+        "total, status, lead_source_raw, lead_quote_matches(status, leads:lead_id(lead_sources:lead_source_id(display_name)))",
       )
       .range(from, from + PAGE - 1);
     if (since) q = q.gte("drafted_date", since);
@@ -82,9 +114,14 @@ async function fetchQuotesForCharts(
 /**
  * Split quotes into "won" (status Converted) and "open" (anything not
  * Converted and not Archived) buckets, summing count + dollar value per
- * attributed source. Archived/lost quotes are excluded from both.
+ * attributed source. Archived/lost quotes are excluded from both. Source is
+ * resolved via resolveSource — real lead match first, Jobber tag second,
+ * "Other" last.
  */
-function aggregateBySource(rows: QuoteAggRow[]): {
+function aggregateBySource(
+  rows: QuoteAggRow[],
+  slugToDisplay: Map<string, string>,
+): {
   won: AttributionChartDatum[];
   open: AttributionChartDatum[];
 } {
@@ -107,7 +144,11 @@ function aggregateBySource(rows: QuoteAggRow[]): {
     if (status === "Archived") continue; // lost — not in either chart
 
     const activeMatch = (r.lead_quote_matches ?? []).find((m) => m.status !== "rejected");
-    const source = activeMatch?.leads?.lead_sources?.display_name ?? "Unattributed";
+    const { name: source } = resolveSource(
+      r.lead_source_raw,
+      activeMatch?.leads?.lead_sources?.display_name ?? null,
+      slugToDisplay,
+    );
     const value = Number(r.total ?? 0);
 
     if (status === "Converted") bump(won, source, value);
@@ -129,9 +170,17 @@ export default async function AttributionPage({
   const range: RangeKey = searchParams.range ?? "all";
   const since = resolveSince(range);
 
+  // slug → display_name, for resolving Jobber-tag fallbacks to a real source.
+  const { data: leadSources } = await supabase
+    .from("lead_sources")
+    .select("slug, display_name");
+  const slugToDisplay = new Map<string, string>(
+    (leadSources ?? []).map((s) => [s.slug as string, s.display_name as string]),
+  );
+
   // Chart data — full paginated aggregation over the window.
   const chartRows = await fetchQuotesForCharts(supabase, since);
-  const { won, open } = aggregateBySource(chartRows);
+  const { won, open } = aggregateBySource(chartRows, slugToDisplay);
 
   // Table data — same window, capped at 200 for display.
   let quotesQuery = supabase
@@ -259,8 +308,23 @@ export default async function AttributionPage({
               const activeMatch = matches.find((m) => m.status !== "rejected");
               const review = reviews.find((r) => r.status === "pending");
 
-              const sourceLabel = activeMatch?.leads?.lead_sources?.display_name ?? null;
-              const tone = activeMatch ? "match" : review ? "review" : "none";
+              const resolved = resolveSource(
+                q.lead_source_raw,
+                activeMatch?.leads?.lead_sources?.display_name ?? null,
+                slugToDisplay,
+              );
+              // A genuinely-unknown quote ("Other") that's also in the review
+              // queue still surfaces as "needs review" — that's the actionable
+              // state. Tag-resolved quotes show their tag-based source.
+              const tone: "match" | "tag" | "review" | "none" =
+                resolved.kind === "match"
+                  ? "match"
+                  : resolved.kind === "tag"
+                    ? "tag"
+                    : review
+                      ? "review"
+                      : "none";
+              const displayLabel = tone === "review" ? "needs review" : resolved.name;
               return (
                 <tr key={q.id} className="border-t border-border">
                   <td className="px-3 py-2">
@@ -273,10 +337,8 @@ export default async function AttributionPage({
                   </td>
                   <td className="px-3 py-2 text-xs">{q.status}</td>
                   <td className="px-3 py-2">
-                    <span className={badge(tone)}>
-                      {sourceLabel ?? (review ? "needs review" : "unmatched")}
-                    </span>
-                    {q.lead_source_raw && !sourceLabel && (
+                    <span className={badge(tone)}>{displayLabel}</span>
+                    {q.lead_source_raw && resolved.kind !== "match" && (
                       <div className="mt-0.5 text-[10px] text-muted-foreground">
                         Jobber tag: {q.lead_source_raw}
                       </div>
@@ -285,7 +347,9 @@ export default async function AttributionPage({
                   <td className="px-3 py-2 text-xs text-muted-foreground">
                     {activeMatch
                       ? `${activeMatch.match_method} · ${(Number(activeMatch.match_confidence) * 100).toFixed(0)}%`
-                      : "—"}
+                      : resolved.kind === "tag"
+                        ? `jobber_tag · ${(JOBBER_TAG_CONFIDENCE * 100).toFixed(0)}%`
+                        : "—"}
                   </td>
                   <td className="px-3 py-2 text-xs text-muted-foreground">
                     {q.drafted_date ? formatDate(q.drafted_date) : "—"}
@@ -307,9 +371,13 @@ export default async function AttributionPage({
   );
 }
 
-function badge(tone: "match" | "review" | "none"): string {
+function badge(tone: "match" | "tag" | "review" | "none"): string {
   if (tone === "match") {
     return "rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-600";
+  }
+  if (tone === "tag") {
+    // Jobber-tag fallback — a softer signal than a real lead match.
+    return "rounded-full bg-blue-500/15 px-2 py-0.5 text-xs text-blue-600";
   }
   if (tone === "review") {
     return "rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-600";
