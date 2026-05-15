@@ -5,7 +5,8 @@
  */
 const RULES: Array<{ match: RegExp; slug: string }> = [
   { match: /home\s*concepts/i, slug: "homeconcepts_magazine" },
-  { match: /music\s*city|home\s*pros/i, slug: "homepros_magazine" },
+  // HomePros also goes by "Music City" and "Money Savers" — same business.
+  { match: /music\s*city|home\s*pros|money\s*saver/i, slug: "homepros_magazine" },
   { match: /google|adwords/i, slug: "google_ads" },
   { match: /facebook|meta/i, slug: "facebook_ads" },
   { match: /lsa|local\s*services/i, slug: "google_lsa" },
