@@ -4,6 +4,7 @@ import { GotoSyncButton } from "@/components/GotoSyncButton";
 import { GotoTextSyncButton } from "@/components/GotoTextSyncButton";
 import { GotoWebhookSetup } from "@/components/GotoWebhookSetup";
 import { CallRailSyncButton } from "@/components/CallRailSyncButton";
+import { CallRailTextSyncButton } from "@/components/CallRailTextSyncButton";
 import { formatDateTime } from "@/lib/utils/datetime";
 
 export const dynamic = "force-dynamic";
@@ -105,6 +106,18 @@ export default async function ImportPage() {
           configured; this sync is the safety net for the rest. Backfill up to 90 days.
         </p>
         <CallRailSyncButton />
+      </section>
+
+      <section className="rounded-lg border border-border p-6">
+        <h2 className="mb-3 text-base font-medium">CallRail text sync</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Account-wide SMS/MMS pull via CallRail&apos;s{" "}
+          <code className="rounded bg-muted px-1 py-0.5">/text-messages.json</code>{" "}
+          endpoint — pulls full text-message threads (with bodies) across every
+          tracking number. Idempotent on message id. Inbound texts create/update
+          a lead. Backfill up to 90 days.
+        </p>
+        <CallRailTextSyncButton />
       </section>
 
       <section>

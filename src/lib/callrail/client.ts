@@ -218,6 +218,83 @@ export async function listCalls(
   return all;
 }
 
+// ---------------------------------------------------------------------------
+// Text messages
+// ---------------------------------------------------------------------------
+
+/** One message inside a CallRail text conversation. */
+export interface CallRailTextMessage {
+  id?: string;
+  direction?: "incoming" | "outgoing" | string;
+  content?: string | null;
+  created_at?: string;
+}
+
+/**
+ * A CallRail text-message conversation (a thread with one customer on one
+ * tracking number). Fields are loosely typed — CallRail's payload varies and
+ * we store the whole thing in raw_payload, so the sync reads defensively.
+ */
+export interface CallRailTextConversation {
+  id: string;
+  company_id?: string;
+  initial_tracker_id?: string;
+  current_tracker_id?: string;
+  customer_name?: string | null;
+  customer_phone_number?: string | null;
+  formatted_customer_phone_number?: string | null;
+  tracking_phone_number?: string | null;
+  formatted_tracking_number?: string | null;
+  formatted_initial_tracker_number?: string | null;
+  formatted_current_tracker_number?: string | null;
+  last_message_at?: string;
+  recent_message?: string | null;
+  company_time_zone?: string;
+  state?: string;
+  messages?: CallRailTextMessage[];
+  // Set by the client wrapper.
+  _account?: { id: string; name: string };
+}
+
+/**
+ * Lists text-message conversations in [startDate, endDate] for an account.
+ * Auto-paginates. Each conversation carries a nested `messages` array (the
+ * full thread). Dates are YYYY-MM-DD per CallRail's API.
+ */
+export async function listTextMessages(
+  token: string,
+  accountId: string,
+  options: {
+    startDate: string; // YYYY-MM-DD
+    endDate: string; // YYYY-MM-DD
+    companyId?: string;
+  },
+): Promise<CallRailTextConversation[]> {
+  const all: CallRailTextConversation[] = [];
+  let page = 1;
+  while (page < 100) {
+    const data = await callRailFetch<{
+      conversations?: CallRailTextConversation[];
+      text_messages?: CallRailTextConversation[];
+      total_pages?: number;
+      page?: number;
+    }>(token, `/a/${accountId}/text-messages.json`, {
+      start_date: options.startDate,
+      end_date: options.endDate,
+      per_page: "250",
+      page: String(page),
+      ...(options.companyId ? { company_id: options.companyId } : {}),
+    });
+    // CallRail's collection key is `conversations`; accept `text_messages` too
+    // defensively in case of API variation.
+    const items = data.conversations ?? data.text_messages ?? [];
+    all.push(...items);
+    if (items.length < 250 || (data.total_pages && page >= data.total_pages)) break;
+    page += 1;
+  }
+  return all;
+}
+
 /** Format YYYY-MM-DD in UTC. */
 export function formatDateForApi(d: Date): string {
   return d.toISOString().slice(0, 10);
