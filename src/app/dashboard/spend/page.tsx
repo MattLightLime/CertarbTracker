@@ -36,9 +36,13 @@ export default async function SpendPage({
 }) {
   const supabase = createSupabaseServer();
 
-  // ---- Resolve the source filter (slug → id + canonical display name) -----
+  // ---- Resolve the source filter -----------------------------------------
+  // URL value is a slug (any slug within an alias group works — we expand it
+  // to ALL lead_source ids that canonicalize to the same display name, so
+  // e.g. picking "Google" matches google_ads, google_lsa, google_my_business
+  // simultaneously for the spend `.in(...)` filter.
   const filterSlug = searchParams.source ?? null;
-  let filterSourceId: string | null = null;
+  let filterSourceIds: string[] = [];
   let filterCanonical: string | null = null;
 
   const { data: sources } = await supabase
@@ -51,8 +55,9 @@ export default async function SpendPage({
   const slugToDisplay = new Map<string, string>(
     (sources ?? []).map((s) => [s.slug as string, s.display_name as string]),
   );
-  // Collapse aliases (HomePros + Money Savers) into one dropdown option keyed
-  // by canonical name. Keep the slug whose canonical name matches.
+  // Collapse aliases (HomePros == Money Savers; google_* → Google) into one
+  // dropdown option keyed by canonical name. Keep the first slug seen as the
+  // option's value — any sibling slug in the group resolves the same filter.
   const canonicalToFirstSlug = new Map<string, { slug: string; display_name: string }>();
   for (const s of sources ?? []) {
     const canonical = canonicalizeSourceName(s.display_name as string);
@@ -68,10 +73,16 @@ export default async function SpendPage({
   );
 
   if (filterSlug) {
-    const src = (sources ?? []).find((s) => s.slug === filterSlug);
-    if (src) {
-      filterSourceId = src.id as string;
-      filterCanonical = canonicalizeSourceName(src.display_name as string);
+    const picked = (sources ?? []).find((s) => s.slug === filterSlug);
+    if (picked) {
+      filterCanonical = canonicalizeSourceName(picked.display_name as string);
+      // Expand to every source whose canonical name matches — handles alias
+      // groups like Google (3 sources) and HomePros (1 source, but harmless).
+      filterSourceIds = (sources ?? [])
+        .filter(
+          (s) => canonicalizeSourceName(s.display_name as string) === filterCanonical,
+        )
+        .map((s) => s.id as string);
     }
   }
 
@@ -87,7 +98,9 @@ export default async function SpendPage({
     .from("marketing_spend")
     .select("period_start, spend_amount, lead_source_id")
     .range(0, 9999);
-  if (filterSourceId) spendQuery = spendQuery.eq("lead_source_id", filterSourceId);
+  if (filterSourceIds.length > 0) {
+    spendQuery = spendQuery.in("lead_source_id", filterSourceIds);
+  }
   const { data: chartSpend } = await spendQuery;
 
   // ---- Converted quotes for the chart — pull with attribution join so we

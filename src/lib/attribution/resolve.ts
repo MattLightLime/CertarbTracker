@@ -21,6 +21,9 @@ export type SourceKind = "match" | "tag" | "none";
 export const SOURCE_ALIASES: Array<{ match: RegExp; canonical: string }> = [
   // HomePros Magazine == Money Savers — same business, two names.
   { match: /money\s*saver|home\s*pros/i, canonical: "HomePros Magazine" },
+  // Roll up every Google channel (Ads, LSA, My Business, …) into one bucket.
+  // Matched against display_names and Jobber-tag passthroughs alike.
+  { match: /^google\b/i, canonical: "Google" },
 ];
 
 export function canonicalizeSourceName(name: string): string {
