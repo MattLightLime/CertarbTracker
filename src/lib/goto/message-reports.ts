@@ -18,6 +18,7 @@
  * log, not transcripts.
  */
 import type { GotoTokens } from "./auth";
+import { normalizePhone } from "@/lib/utils/phone";
 
 const BFF_URL = "https://api.jive.com/message-reports-bff/v1/graphql";
 
@@ -132,10 +133,13 @@ export async function fetchMessageReportsPage(
 }
 
 /**
- * Normalize a reports item into the customer-side + our-side phones. `owner`
- * is always our GoTo line; the customer is the `author` (inbound) or the
- * first `destinations` entry (outbound). `direction` is "OUT" relative to us
- * → outbound, anything else → inbound.
+ * Normalize a reports item into the customer-side + our-side phones.
+ *
+ * `owner` is always our GoTo line. Direction is inferred from the phones, NOT
+ * the `direction` enum — that enum proved unreliable (every row came back
+ * "inbound" on the first real sync). If the message's `author` IS the owner
+ * line, we sent it → outbound, and the customer is in `destinations`.
+ * Otherwise the author is the customer → inbound.
  */
 export function parseMessageReportItem(item: MessageReportItem): {
   externalId: string;
@@ -145,12 +149,24 @@ export function parseMessageReportItem(item: MessageReportItem): {
   messageDate: string;
   source: string | null;
 } {
-  const direction =
-    String(item.direction ?? "").toUpperCase() === "OUT" ? "outbound" : "inbound";
-
   const destFirst = Array.isArray(item.destinations)
     ? (item.destinations[0] ?? null)
     : (item.destinations ?? null);
+
+  const ownerNorm = normalizePhone(item.owner ?? null);
+  const authorNorm = normalizePhone(item.author ?? null);
+
+  // Phone-based direction inference (the enum is unreliable). Fall back to the
+  // enum only when we can't compare author vs owner.
+  let direction: "inbound" | "outbound";
+  if (authorNorm && ownerNorm) {
+    direction = authorNorm === ownerNorm ? "outbound" : "inbound";
+  } else {
+    const enumDir = String(item.direction ?? "").toUpperCase();
+    direction = enumDir.startsWith("OUT") || enumDir === "SENT" ? "outbound" : "inbound";
+  }
+
+  // Customer side = whichever end isn't our owner line.
   const contactPhone = direction === "outbound" ? destFirst : (item.author ?? null);
   const trackingNumber = item.owner ?? null;
 
