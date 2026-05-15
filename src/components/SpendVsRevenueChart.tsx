@@ -23,6 +23,8 @@ export interface SpendVsRevenueDatum {
 
 interface Props {
   data: SpendVsRevenueDatum[];
+  /** When a source filter is applied, shown in the chart title (e.g. "Google Ads"). */
+  filterLabel?: string | null;
 }
 
 const SPEND_COLOR = "hsl(14 88% 55%)"; // warm orange — money out
@@ -54,12 +56,15 @@ function ChartTooltip({ active, payload, label }: TooltipProps<number, string>) 
  * revenue (won jobber_quotes.total, bucketed by converted_date). Single $
  * axis, two bars per month side by side.
  */
-export function SpendVsRevenueChart({ data }: Props) {
+export function SpendVsRevenueChart({ data, filterLabel }: Props) {
   const rows = [...data].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  const title = filterLabel
+    ? `Monthly spend vs. revenue — ${filterLabel}`
+    : "Monthly spend vs. revenue";
 
   return (
     <div className="rounded-lg border border-border p-4">
-      <h2 className="mb-1 text-base font-medium">Monthly spend vs. revenue</h2>
+      <h2 className="mb-1 text-base font-medium">{title}</h2>
       {rows.length === 0 ? (
         <div className="py-12 text-center text-sm text-muted-foreground">
           No spend or revenue data yet. Add a spend entry, or import some Jobber

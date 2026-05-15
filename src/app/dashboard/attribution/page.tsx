@@ -2,68 +2,11 @@ import Link from "next/link";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { formatPhone } from "@/lib/utils/phone";
 import { formatDate } from "@/lib/utils/datetime";
-import { jobberRawSourceToSlug } from "@/lib/utils/jobber-source-map";
 import { RunMatchingButton } from "@/components/RunMatchingButton";
 import { AttributionChart, type AttributionChartDatum } from "@/components/AttributionChart";
+import { resolveSource, JOBBER_TAG_CONFIDENCE } from "@/lib/attribution/resolve";
 
 export const dynamic = "force-dynamic";
-
-// Confidence we assign to a quote attributed purely off Jobber's own
-// lead_source tag (no lead match). Display-only — not persisted.
-const JOBBER_TAG_CONFIDENCE = 0.55;
-
-type SourceKind = "match" | "tag" | "none";
-
-/**
- * Display-level merges: sources that are the same business but appear under
- * multiple names (in our lead_sources table OR as Jobber tags) get unified
- * to a single canonical label so the attribution chart shows one bar.
- */
-const SOURCE_ALIASES: Array<{ match: RegExp; canonical: string }> = [
-  // HomePros Magazine == Money Savers — same business, two names.
-  { match: /money\s*saver|home\s*pros/i, canonical: "HomePros Magazine" },
-];
-
-function canonicalizeSourceName(name: string): string {
-  for (const a of SOURCE_ALIASES) {
-    if (a.match.test(name)) return a.canonical;
-  }
-  return name;
-}
-
-/**
- * Resolve a quote's attribution source for display.
- *   1. A real lead-quote match wins — that's the strongest signal.
- *   2. Else fall back to Jobber's own lead_source tag: a recognized channel
- *      (Google, Facebook, magazines, …) attributes to that source; a
- *      "referral" tag gets its own "Referrals" bucket.
- *   3. Everything else — unrecognized tag, blank tag, matched-but-sourceless
- *      lead — rolls into "Other".
- * The final name passes through canonicalizeSourceName so display aliases
- * (HomePros == Money Savers) collapse to one bar.
- */
-function resolveSource(
-  leadSourceRaw: string | null | undefined,
-  matchedSourceName: string | null | undefined,
-  slugToDisplay: Map<string, string>,
-): { name: string; kind: SourceKind } {
-  if (matchedSourceName) {
-    return { name: canonicalizeSourceName(matchedSourceName), kind: "match" };
-  }
-  const slug = jobberRawSourceToSlug(leadSourceRaw);
-  if (slug === "referral") return { name: "Referrals", kind: "tag" };
-  if (slug && slugToDisplay.has(slug)) {
-    return { name: canonicalizeSourceName(slugToDisplay.get(slug) ?? "Other"), kind: "tag" };
-  }
-  // Last-ditch: the raw Jobber tag itself might be an aliased name even if
-  // jobberRawSourceToSlug didn't recognize it (e.g. "Money Savers" with no
-  // regex rule). Check it directly before falling to "Other".
-  if (leadSourceRaw) {
-    const aliased = canonicalizeSourceName(leadSourceRaw);
-    if (aliased !== leadSourceRaw) return { name: aliased, kind: "tag" };
-  }
-  return { name: "Other", kind: "none" };
-}
 
 type RangeKey = "7d" | "30d" | "all";
 

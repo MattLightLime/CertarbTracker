@@ -4,6 +4,8 @@ import {
   SpendVsRevenueChart,
   type SpendVsRevenueDatum,
 } from "@/components/SpendVsRevenueChart";
+import { SourceFilter } from "@/components/SourceFilter";
+import { resolveSource, canonicalizeSourceName } from "@/lib/attribution/resolve";
 
 export const dynamic = "force-dynamic";
 
@@ -12,52 +14,95 @@ const MONTH_LABEL = new Intl.DateTimeFormat("en-US", {
   year: "2-digit",
 });
 
+interface SearchParams {
+  source?: string;
+}
+
 /** "2026-05" key + "May '26" label from a YYYY-MM-DD string. */
 function monthFromDateString(d: string | null | undefined): { key: string; label: string } | null {
   if (!d) return null;
-  // Take YYYY-MM from the front — robust against ISO or date-only strings.
   const key = d.slice(0, 7);
   if (!/^\d{4}-\d{2}$/.test(key)) return null;
   const [y, m] = key.split("-").map((n) => Number.parseInt(n, 10));
   if (!Number.isFinite(y) || !Number.isFinite(m)) return null;
-  // Use UTC date construction so the month label doesn't shift across TZs.
   const label = MONTH_LABEL.format(new Date(Date.UTC(y, m - 1, 1)));
   return { key, label };
 }
 
-export default async function SpendPage() {
+export default async function SpendPage({
+  searchParams,
+}: {
+  searchParams: SearchParams;
+}) {
   const supabase = createSupabaseServer();
 
-  // Page reads — original table data + the inputs for the spend-vs-revenue chart.
-  const [
-    { data: spend },
-    { data: sources },
-    { data: allSpend },
-    { data: convertedQuotes },
-  ] = await Promise.all([
-    supabase
-      .from("marketing_spend")
-      .select("*, lead_sources:lead_source_id(slug, display_name)")
-      .order("period_start", { ascending: false })
-      .limit(200),
-    supabase
-      .from("lead_sources")
-      .select("slug, display_name")
-      .eq("is_active", true)
-      .order("display_name"),
-    supabase
-      .from("marketing_spend")
-      .select("period_start, spend_amount")
-      .range(0, 9999),
-    supabase
-      .from("jobber_quotes")
-      .select("converted_date, total")
-      .eq("status", "Converted")
-      .not("converted_date", "is", null)
-      .range(0, 9999),
-  ]);
+  // ---- Resolve the source filter (slug → id + canonical display name) -----
+  const filterSlug = searchParams.source ?? null;
+  let filterSourceId: string | null = null;
+  let filterCanonical: string | null = null;
 
-  // ---- Build monthly buckets for the chart ---------------------------------
+  const { data: sources } = await supabase
+    .from("lead_sources")
+    .select("id, slug, display_name")
+    .eq("is_active", true)
+    .order("display_name");
+
+  // Map slug → display_name for resolveSource + alias-collapsed dropdown.
+  const slugToDisplay = new Map<string, string>(
+    (sources ?? []).map((s) => [s.slug as string, s.display_name as string]),
+  );
+  // Collapse aliases (HomePros + Money Savers) into one dropdown option keyed
+  // by canonical name. Keep the slug whose canonical name matches.
+  const canonicalToFirstSlug = new Map<string, { slug: string; display_name: string }>();
+  for (const s of sources ?? []) {
+    const canonical = canonicalizeSourceName(s.display_name as string);
+    if (!canonicalToFirstSlug.has(canonical)) {
+      canonicalToFirstSlug.set(canonical, {
+        slug: s.slug as string,
+        display_name: canonical,
+      });
+    }
+  }
+  const filterOptions = [...canonicalToFirstSlug.values()].sort((a, b) =>
+    a.display_name.localeCompare(b.display_name),
+  );
+
+  if (filterSlug) {
+    const src = (sources ?? []).find((s) => s.slug === filterSlug);
+    if (src) {
+      filterSourceId = src.id as string;
+      filterCanonical = canonicalizeSourceName(src.display_name as string);
+    }
+  }
+
+  // ---- Spend rows for the table (unfiltered, latest 200) -----------------
+  const { data: spend } = await supabase
+    .from("marketing_spend")
+    .select("*, lead_sources:lead_source_id(slug, display_name)")
+    .order("period_start", { ascending: false })
+    .limit(200);
+
+  // ---- Spend rows for the chart (filtered by source if set) ---------------
+  let spendQuery = supabase
+    .from("marketing_spend")
+    .select("period_start, spend_amount, lead_source_id")
+    .range(0, 9999);
+  if (filterSourceId) spendQuery = spendQuery.eq("lead_source_id", filterSourceId);
+  const { data: chartSpend } = await spendQuery;
+
+  // ---- Converted quotes for the chart — pull with attribution join so we
+  //      can resolve each quote's source the same way the attribution chart
+  //      does (real match first, Jobber tag fallback, then "Other"). -------
+  const { data: convertedQuotes } = await supabase
+    .from("jobber_quotes")
+    .select(
+      "converted_date, total, lead_source_raw, lead_quote_matches(status, leads:lead_id(lead_sources:lead_source_id(display_name)))",
+    )
+    .eq("status", "Converted")
+    .not("converted_date", "is", null)
+    .range(0, 9999);
+
+  // ---- Build monthly buckets ----------------------------------------------
   type Bucket = { key: string; label: string; spend: number; revenue: number };
   const byMonth = new Map<string, Bucket>();
   const touch = (key: string, label: string): Bucket => {
@@ -67,16 +112,34 @@ export default async function SpendPage() {
     byMonth.set(key, fresh);
     return fresh;
   };
-  for (const s of allSpend ?? []) {
+
+  for (const s of chartSpend ?? []) {
     const m = monthFromDateString(s.period_start as string | null);
     if (!m) continue;
     touch(m.key, m.label).spend += Number(s.spend_amount ?? 0);
   }
+
+  // Revenue: per-quote resolveSource. When a filter is active, only include
+  // quotes whose resolved source name matches the filter's canonical.
   for (const q of convertedQuotes ?? []) {
-    const m = monthFromDateString(q.converted_date as string | null);
+    const m = monthFromDateString((q as { converted_date?: string }).converted_date);
     if (!m) continue;
-    touch(m.key, m.label).revenue += Number(q.total ?? 0);
+    const matches = (q as unknown as {
+      lead_quote_matches?: Array<{
+        status: string;
+        leads: { lead_sources?: { display_name: string } | null } | null;
+      }>;
+    }).lead_quote_matches ?? [];
+    const activeMatch = matches.find((mm) => mm.status !== "rejected");
+    const resolved = resolveSource(
+      (q as { lead_source_raw?: string | null }).lead_source_raw ?? null,
+      activeMatch?.leads?.lead_sources?.display_name ?? null,
+      slugToDisplay,
+    );
+    if (filterCanonical && resolved.name !== filterCanonical) continue;
+    touch(m.key, m.label).revenue += Number((q as { total?: number | string | null }).total ?? 0);
   }
+
   const chartData: SpendVsRevenueDatum[] = [...byMonth.values()].map((b) => ({
     monthKey: b.key,
     monthLabel: b.label,
@@ -94,11 +157,24 @@ export default async function SpendPage() {
         </p>
       </header>
 
-      <SpendVsRevenueChart data={chartData} />
+      <div className="flex items-center justify-between">
+        <SourceFilter
+          options={filterOptions}
+          current={filterSlug}
+          basePath="/dashboard/spend"
+        />
+        {filterCanonical && (
+          <span className="text-xs text-muted-foreground">
+            Revenue attributed via real lead match or Jobber tag (display-only).
+          </span>
+        )}
+      </div>
+
+      <SpendVsRevenueChart data={chartData} filterLabel={filterCanonical} />
 
       <section className="rounded-lg border border-border p-6">
         <h2 className="mb-3 text-sm font-medium">Add spend entry</h2>
-        <SpendForm sources={sources ?? []} />
+        <SpendForm sources={(sources ?? []).map((s) => ({ slug: s.slug as string, display_name: s.display_name as string }))} />
       </section>
 
       <section>
