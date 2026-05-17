@@ -230,7 +230,62 @@ export async function POST(req: Request) {
         lead_status: v.lead_status ?? null,
       },
     });
+
+    // Bridge site_lead → leads via upsert_lead_by_phone so the Jobber-quote
+    // matching engine, attribution charts, and the All Leads view pick this
+    // up automatically. Same RPC every other ingestion path uses; idempotent
+    // on phone, so re-firing on every form step is safe (it increments
+    // contact_count rather than dup-inserting). Skipped silently when the
+    // form hasn't collected a phone yet.
+    const phoneNorm = normalizePhone(v.phone ?? null);
+    if (phoneNorm) {
+      const slug = resolveLeadSourceSlug(v);
+      const { data: srcRow } = await supabase
+        .from("lead_sources")
+        .select("id")
+        .eq("slug", slug)
+        .maybeSingle();
+      await supabase.rpc("upsert_lead_by_phone", {
+        p_phone: phoneNorm,
+        p_phone_raw: v.phone ?? null,
+        p_first_name: v.first_name ?? null,
+        p_last_name: v.last_name ?? null,
+        p_email: v.email && v.email !== "" ? v.email : null,
+        p_lead_source_id: srcRow?.id ?? null,
+        p_source_raw: v.source_slug ?? slug,
+        p_market: v.market ?? null,
+        p_lead_date: new Date().toISOString(),
+        p_ingestion_source: "bcma_widget",
+        p_external_id: row.id, // site_lead.id — stable across steps
+        p_raw_data: v as unknown as Record<string, unknown>,
+        p_city: v.city ?? null,
+        p_state: v.state ?? null,
+        p_zip: v.zip ?? null,
+        p_call_duration_sec: null,
+      });
+    }
   }
 
   return NextResponse.json({ ok: true, id: row?.id, created: isNew });
+}
+
+/**
+ * Map a site_lead submission to a lead_sources.slug. Strongest signals win:
+ * gclid → Google Ads, fbclid → Facebook Ads, then utm_source patterns, then
+ * market-specific website slug, defaulting to the main website source.
+ */
+function resolveLeadSourceSlug(v: {
+  source_slug?: string | null;
+  market?: string | null;
+  attribution?: Record<string, unknown> | null;
+}): string {
+  const attr = (v.attribution ?? {}) as Record<string, unknown>;
+  if (typeof attr.gclid === "string" && attr.gclid) return "google_ads";
+  if (typeof attr.fbclid === "string" && attr.fbclid) return "facebook_ads";
+  const utm = String(attr.utm_source ?? "").toLowerCase();
+  if (/google.*ads|adwords/.test(utm)) return "google_ads";
+  if (/facebook|meta/.test(utm)) return "facebook_ads";
+  if (/lsa|local.services/.test(utm)) return "google_lsa";
+  if (v.market === "nashville") return "website_nashville";
+  return "website_main";
 }
